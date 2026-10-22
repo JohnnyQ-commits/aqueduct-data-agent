@@ -251,12 +251,22 @@ def call_llm(state: WorkflowState, task_type: str, prompt: str) -> str:
     )
 
 
-def build_sql_fix_prompt(sql_content: str, issues_formatted: str) -> str:
+def build_sql_fix_prompt(
+    sql_content: str,
+    issues_formatted: str,
+    ddl_content: str = "",
+) -> str:
     """组装 sql_fix 修复 prompt（sql_fix.tpl.md 优先，缺模板/异常走内置回退）。
 
     审查修复循环（core._run_fix_loop）与 Phase 4 生成自检（sql._self_check_fix）
-    共用同一提示词契约：$sql_content + $issues_formatted。
+    共用同一提示词契约：$sql_content + $issues_formatted + $ddl_content。
+
+    run 9（UI）实录：对齐类 Critical（输出别名 wb_cnt 系缩写 vs DDL
+    waybill_cnt 系全称）审查抓到后修复环 2 轮修不齐——修复 prompt 只有
+    SQL + 问题清单，修复模型没有 DDL 列名权威清单可对照逐字改名。
+    注入 ddl_content 后模板声明 DDL 是输出列名唯一权威。
     """
+    ddl_section = ddl_content.strip() or "未提供（以问题清单中内嵌的字段清单为准）"
     try:
         from string import Template
 
@@ -267,15 +277,20 @@ def build_sql_fix_prompt(sql_content: str, issues_formatted: str) -> str:
             return Template(tpl_path.read_text(encoding="utf-8")).safe_substitute(
                 sql_content=sql_content,
                 issues_formatted=issues_formatted,
+                ddl_content=ddl_section,
             )
     except Exception:
         logger.warning("sql_fix 模板加载失败，使用内置回退 prompt", exc_info=True)
-    return (
+    fallback = (
         f"你是一个 SQL 工程师。以下 SQL 在校验中发现了问题，请修复。\n\n"
         f"## 原始 SQL\n```sql\n{sql_content}\n```\n\n"
         f"## 发现的问题\n{issues_formatted}\n\n"
+        f"## 目标表 DDL（输出列名唯一权威）\n{ddl_section}\n\n"
+        f"涉及目标表列名/别名的问题以 DDL 列名为准逐字改名（同名同序，"
+        f"禁止自造缩写）。\n\n"
         f"请修复上述问题，输出完整的修复后 SQL。"
     )
+    return fallback
 
 
 def _is_empty_response(content: str) -> bool:

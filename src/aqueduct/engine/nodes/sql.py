@@ -214,8 +214,14 @@ def _self_check_fix(state: WorkflowState) -> None:
         )
 
         try:
+            # 与 core 修复环同源：prompt 注入 DDL 列名权威（run 9 对齐类
+            # Critical 没 DDL 锚点修不齐）
             fix_response = call_llm(
-                state, "sql_fix", build_sql_fix_prompt(sql_content, issues_formatted)
+                state,
+                "sql_fix",
+                build_sql_fix_prompt(
+                    sql_content, issues_formatted, ddl_content=state.get("ddl_content", "")
+                ),
             )
         except Exception as e:
             logger.warning(

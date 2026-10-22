@@ -593,6 +593,58 @@ def _split_top_level(text: str) -> list[str]:
     return parts
 
 
+_RE_AS_ALIAS = re.compile(r"\bas\b", re.IGNORECASE)
+_RE_PLAIN_COLUMN = re.compile(r"^`?(\w+)`?(?:\s*\.\s*`?(\w+)`?)?$")
+
+
+def _select_output_name(item: str) -> str | None:
+    """提取最终 select 条目的输出列名（逐位列名比对用）。
+
+    `expr as alias` → alias；裸列（含 t.col 前缀）→ 末段标识符；
+    未别名表达式等不可比形态 → None（零误报跳过）。
+    别名取**引号外且括号深度 0** 的最后一个 as——cast(x as bigint)
+    等函数内 as 不算。
+    """
+    text = item.strip()
+    last_end = -1
+    depth = 0
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"'):
+            i += 1
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if text[i] == ch:
+                    break
+                i += 1
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif (
+            depth == 0
+            and (ch == "a" or ch == "A")
+            and (m := _RE_AS_ALIAS.match(text, i)) is not None
+            and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+        ):
+            last_end = m.end()
+            i = m.end()
+            continue
+        i += 1
+    if last_end >= 0:
+        name = text[last_end:].strip()
+    else:
+        m = _RE_PLAIN_COLUMN.match(text)
+        if not m:
+            return None
+        name = m.group(2) or m.group(1)
+    name = name.strip().strip("`").strip()
+    return name or None
+
+
 def _find_matching_paren(text: str, open_idx: int) -> int:
     """返回与 open_idx 处 '(' 配对的 ')' 下标（引号内跳过），找不到 -1。"""
     depth = 0
@@ -737,21 +789,48 @@ def _ddl_column_alignment_issues(state: WorkflowState) -> list[dict[str, str]]:
         # 静态分区（p = 'v'）分区列不得出现在 select，期望列数不变。
         expected = len(ddl_cols) + _count_dynamic_partition_cols(sql_masked[m.end() : sel_idx])
         dyn_note = f" + 动态分区列 {expected - len(ddl_cols)}" if expected > len(ddl_cols) else ""
-        if len(select_cols) == expected:
+        if len(select_cols) != expected:
+            issues.append(
+                {
+                    "severity": "Critical",
+                    "dimension": "对齐",
+                    "message": (
+                        f"[对齐] INSERT 目标表 {target} 最终 select 列数 {len(select_cols)} "
+                        f"与期望列数 {expected}（DDL 非分区列 {len(ddl_cols)}{dyn_note}）"
+                        "不一致——insert overwrite 按位置映射会报列数不匹配或错位写入；"
+                        "DDL 字段清单（最终 select 必须逐列同名同序对齐，不得另行命名/增删列）："
+                        + ", ".join(ddl_cols)
+                    ),
+                }
+            )
             continue
-        issues.append(
-            {
-                "severity": "Critical",
-                "dimension": "对齐",
-                "message": (
-                    f"[对齐] INSERT 目标表 {target} 最终 select 列数 {len(select_cols)} "
-                    f"与期望列数 {expected}（DDL 非分区列 {len(ddl_cols)}{dyn_note}）"
-                    "不一致——insert overwrite 按位置映射会报列数不匹配或错位写入；"
-                    "DDL 字段清单（最终 select 必须逐列同名同序对齐，不得另行命名/增删列）："
-                    + ", ".join(ddl_cols)
-                ),
-            }
-        )
+        # run 9（UI）二次实录：列数对齐但输出别名 wb_cnt 系缩写 vs DDL
+        # waybill_cnt 系全称——列数门禁沉默，LLM 审查抓到后修复环没 DDL
+        # 锚点修不齐 → halt。逐位列名比对（同名同序契约的另一半）：
+        # select 末段动态分区列（超出 DDL 非分区列数的位置）不比对。
+        mismatched = []
+        for pos in range(min(len(select_cols), len(ddl_cols))):
+            name = _select_output_name(select_cols[pos])
+            if name is None:
+                continue  # 未别名表达式等不可比形态，零误报跳过
+            if name.lower() != ddl_cols[pos].lower():
+                mismatched.append(
+                    f"第 {pos + 1} 列 select 输出名 {name} ≠ DDL 列名 {ddl_cols[pos]}"
+                )
+        if mismatched:
+            issues.append(
+                {
+                    "severity": "Critical",
+                    "dimension": "对齐",
+                    "message": (
+                        f"[对齐] INSERT 目标表 {target} 最终 select 输出列名与 DDL 列名"
+                        "不一致（insert 按位置映射，列名错位=语义错位写入）："
+                        + "；".join(mismatched)
+                        + "。以 DDL 列名为唯一权威逐字改名（同名同序），禁止自造缩写；"
+                        "DDL 字段清单：" + ", ".join(ddl_cols)
+                    ),
+                }
+            )
     # 第七刀 7b（run 9 实录）：manifest keyword fail 最初定性为「检查脆弱」，
     # 核对产物后推翻——最终 SQL 只交付了 hour 表，day 表（SQL-1）整个缺失，
     # keyword 抓的是真缺陷。DDL 产出表缺 insert 目标 = 交付缺表，与 6a 的

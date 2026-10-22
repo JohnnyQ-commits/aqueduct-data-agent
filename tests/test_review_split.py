@@ -831,11 +831,14 @@ class TestDdlColumnAlignment:
         assert self._issues(sql, self._DDL) == []
 
     def test_expression_parens_do_not_inflate_count(self):
-        """case when / 函数括号内的逗号不是列分隔符。"""
+        """case when / 函数括号内的逗号不是列分隔符。
+
+        列名门禁收紧后别名须与该位 DDL 列名同名同序（is_core_dept 这类
+        自造名在 dept_code 位会被列名比对拦截——那是真错位，不是误报）。"""
         cols = [
             "emp_code",
             "emp_name",
-            "case when dept_code = 'D01' then 1 else 0 end as is_core_dept",
+            "nvl(dept_code, '未知') as dept_code",
             "coalesce(position_name, '未知') as position_name",
             "hire_date",
             "is_new_emp",
@@ -889,6 +892,86 @@ class TestDdlColumnAlignment:
             node_review(state)
         dims = {i["dimension"] for i in state["_review_issues"]}
         assert "对齐" in dims, "对齐发现应进 _review_issues 触发修复循环"
+
+    def test_name_mismatch_at_position_is_critical(self):
+        """run 9（UI）二次实录：列数对齐但输出别名 wb_cnt 系缩写 vs DDL
+        waybill_cnt 系全称——insert 按位置映射，列名错位=语义错位写入。
+        列数门禁对此沉默，LLM 审查抓到后修复环没 DDL 锚点修不齐 → halt。
+        确定性列名比对：同名同序契约下逐位核对，错位报 Critical。"""
+        cols = [
+            "emp_code",
+            "emp_name",
+            "dept_code",
+            "coalesce(position_name, '未知') as position_nm",  # ≠ position_name
+            "hire_date",
+            "is_new_emp",
+        ]
+        issues = self._issues(self._insert("ads_dw_demo.ads_knight_weekly_di", cols), self._DDL)
+        assert len(issues) == 1, "列数匹配但列名错位应报 1 条 Critical"
+        assert issues[0]["severity"] == "Critical"
+        msg = issues[0]["message"]
+        assert "position_nm" in msg and "position_name" in msg, "消息点名 select 名与 DDL 名"
+        assert "hire_date" in msg, "消息内嵌 DDL 字段清单（修复环构造性锚点）"
+
+    def test_bare_column_name_mismatch_detected(self):
+        """裸列（无 as 别名）同样参与逐位列名比对。"""
+        cols = [
+            "emp_code",
+            "emp_name",
+            "dept_cd",  # 裸列 ≠ DDL dept_code
+            "position_name",
+            "hire_date",
+            "is_new_emp",
+        ]
+        issues = self._issues(self._insert("ads_dw_demo.ads_knight_weekly_di", cols), self._DDL)
+        assert len(issues) == 1
+        assert "dept_cd" in issues[0]["message"] and "dept_code" in issues[0]["message"]
+
+    def test_unaliased_expression_position_skipped(self):
+        """未别名表达式无可比名 → 该位跳过（零误报原则），其余位正常比对。"""
+        cols = [
+            "emp_code",
+            "emp_name",
+            "dept_code",
+            "position_name",
+            "hire_date",
+            "case when dept_code = 'D01' then 1 else 0 end",  # 未别名表达式
+        ]
+        assert self._issues(self._insert("ads_dw_demo.ads_knight_weekly_di", cols), self._DDL) == []
+
+    def test_table_qualified_column_name_stripped(self):
+        """t.emp_code 形态取末段标识符比对。"""
+        cols = [
+            "b.emp_code",
+            "b.emp_name",
+            "b.dept_code",
+            "b.position_name",
+            "b.hire_date",
+            "b.is_new_emp",
+        ]
+        sql = (
+            "insert overwrite table ads_dw_demo.ads_knight_weekly_di "
+            "partition (week_partition = '2026-W24')\n"
+            "select\n    " + ",\n    ".join(cols) + "\n"
+            "from tmp_dw_demo.tmp_knight_base b\nwhere b.dept_code is not null;"
+        )
+        assert self._issues(sql, self._DDL) == []
+
+    def test_name_mismatch_all_positions_listed(self):
+        """多位错位一次列全（修复环一轮改齐，不逐位消耗修复预算）。"""
+        cols = [
+            "emp_code",
+            "emp_nm",
+            "dept_cd",
+            "pos_name",
+            "hire_dt",
+            "is_new",
+        ]
+        issues = self._issues(self._insert("ads_dw_demo.ads_knight_weekly_di", cols), self._DDL)
+        assert len(issues) == 1
+        msg = issues[0]["message"]
+        for ddl_name in ("emp_name", "dept_code", "position_name", "hire_date", "is_new_emp"):
+            assert ddl_name in msg, f"DDL 列名 {ddl_name} 应在锚点清单里"
 
 
 class TestDdlDeliveryCoverage:

@@ -152,9 +152,13 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
     issues_formatted = "\n".join(issues_lines)
 
     # 组装修复 prompt（与 Phase 4 生成自检共用同一提示词契约）
+    # run 9（UI）实录：修复 prompt 注入 DDL——对齐类 Critical（输出别名
+    # 缩写 vs DDL 全称）没列名权威清单修不齐，2 轮烧完 halt
     from .engine.nodes.helpers import build_sql_fix_prompt
 
-    prompt = build_sql_fix_prompt(sql_content, issues_formatted)
+    prompt = build_sql_fix_prompt(
+        sql_content, issues_formatted, ddl_content=state.get("ddl_content", "")
+    )
 
     logger.info("[task=%s] 修复循环: 发送修复 prompt（%d 字符）", req_name, len(prompt))
 

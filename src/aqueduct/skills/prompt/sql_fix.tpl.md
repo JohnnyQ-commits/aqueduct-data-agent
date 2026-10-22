@@ -22,6 +22,7 @@
 
 - 原始 SQL: $sql_content
 - 审查发现的问题: $issues_formatted
+- 目标表 DDL（输出列名唯一权威）: $ddl_content
 
 ---
 
@@ -37,6 +38,7 @@
 5. SQL 关键字使用全小写
 6. 保留原有注释
 7. 平台方言约束：试跑报 `Invalid function xxx` 表示该函数平台不支持——用等价 case when 表达式改写（判空判零写法：`case when b = 0 then null else a / b end`），保留原有空值保护语义
+8. **目标表列名权威**：`[对齐]` 前缀的条目（列数不一致/列名错位）必须以 DDL 列名为唯一权威逐字改名——最终 select 输出别名与 DDL 列名逐字同名同序，禁止自造缩写或另起命名体系（如 wb_cnt vs waybill_cnt 类分叉）；改列名只改输出别名/字段映射，不动业务逻辑
 
 ---
 

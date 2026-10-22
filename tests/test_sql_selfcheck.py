@@ -1171,3 +1171,96 @@ class TestSqlGenInvalidRetry:
         assert len(calls) == 2, "只重试一次，不得无界打 LLM"
         assert order == [], "生成失败不得进入后续链路"
         assert any("有效 SQL" in e for e in state.get("errors", []))
+
+
+class TestFixPromptDdlContent:
+    """run 9（UI）实录：对齐类 Critical（输出别名 wb_cnt 系 vs DDL
+    waybill_cnt 系）审查抓到后修复环 2 轮修不齐——修复 prompt 只有
+    SQL + 问题清单，没有 DDL 列名权威清单，修复模型无从逐字改名。
+    修法：build_sql_fix_prompt 注入 ddl_content（sql_fix.tpl.md 声明
+    DDL 是输出列名唯一权威），core 修复环与 Phase 4 生成自检两处同源。"""
+
+    _DDL = (
+        "create table ads_dw_demo.ads_dept_waybill_di (\n"
+        "    dept_code string comment '网点编码',\n"
+        "    pickup_waybill_cnt bigint comment '揽收量'\n"
+        ") partitioned by (inc_day string);"
+    )
+
+    def test_prompt_carries_ddl_and_authority_instruction(self):
+        """有 DDL → prompt 含 DDL 全文与「唯一权威」改名指令。"""
+        from src.aqueduct.engine.nodes.helpers import build_sql_fix_prompt
+
+        prompt = build_sql_fix_prompt("select 1 as x", "1. [对齐] 列名错位", ddl_content=self._DDL)
+        assert "pickup_waybill_cnt" in prompt, "DDL 全文进修复 prompt"
+        assert "唯一权威" in prompt or "同名同序" in prompt, "带改名权威指令"
+
+    def test_prompt_without_ddl_uses_placeholder(self):
+        """无 DDL → 占位文本（不产生 $ddl_content 未替换残留）。"""
+        from src.aqueduct.engine.nodes.helpers import build_sql_fix_prompt
+
+        prompt = build_sql_fix_prompt("select 1 as x", "1. [规范] x")
+        assert "$ddl_content" not in prompt, "模板变量必须被替换"
+        assert "未提供" in prompt
+
+    def test_self_check_passes_state_ddl(self, tmp_path, fresh_settings, monkeypatch):
+        """接线：_self_check_fix 把 state.ddl_content 传进修复 prompt。"""
+        monkeypatch.setenv("AQUEDUCT_SQL_SELF_FIX_ROUNDS", "1")
+        state = TestSelfCheckFix._make_state(tmp_path, _vr("除法未判零"))
+        state["ddl_content"] = self._DDL
+        saved, _, fake_validate = TestSelfCheckFix._patches(tmp_path, [{"issues": []}])
+        canonical = tmp_path / "Phase4-test.sql"
+
+        with (
+            patch(
+                "src.aqueduct.engine.nodes.sql.call_llm", return_value="```sql\nselect 1 fixed\n```"
+            ) as llm,
+            patch("src.aqueduct.engine.nodes.sql.extract_sql_block", return_value="select 1 fixed"),
+            patch("src.aqueduct.engine.nodes.sql.is_valid_sql", return_value=True),
+            patch("src.aqueduct.engine.nodes.sql._auto_validate", side_effect=fake_validate),
+            patch(
+                "src.aqueduct.engine.nodes.sql.save_artifact",
+                side_effect=lambda st, name, content: saved.append(name) or "",
+            ),
+            patch("src.aqueduct.engine.nodes.sql._resolve_sql_path", return_value=canonical),
+        ):
+            _self_check_fix(state)
+
+        prompt = llm.call_args[0][2]
+        assert "pickup_waybill_cnt" in prompt, "state 的 ddl_content 进生成自检修复 prompt"
+
+    def test_core_fix_loop_passes_state_ddl(self, tmp_path):
+        """接线：core._run_fix_loop 把 state.ddl_content 传进修复 prompt。"""
+        from src.aqueduct.core import _run_fix_loop
+
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        ddl = "create table ads_dw_demo.ads_t (pickup_waybill_cnt bigint);"
+        state = {
+            "requirement": "test",
+            "mode": "dev",
+            "metadata": {"requirement_name": "test_req", "output_dir": str(out_dir)},
+            "errors": [],
+            "artifacts": [],
+            "sql_content": (
+                "select * from dm_tc_waybillinfo.dwd_order_info where inc_day = '20260101'"
+            ),
+            "_review_issues": [{"severity": "Critical", "message": "x"}],
+            "_needs_fix_loop": True,
+            "fix_iterations": 0,
+            "ddl_content": ddl,
+        }
+        with (
+            patch("src.aqueduct.engine.nodes.helpers.build_sql_fix_prompt") as mock_build,
+            patch("src.aqueduct.engine.nodes.helpers.call_llm", return_value="x" * 100),
+            patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True),
+            patch("src.aqueduct.engine.nodes.sql._auto_validate"),
+            patch("src.aqueduct.engine.nodes.sql._auto_lineage_async"),
+            patch("src.aqueduct.engine.nodes.sql._auto_cost_estimate"),
+        ):
+            mock_build.return_value = "prompt"
+            _run_fix_loop(state)
+
+        assert mock_build.call_args.kwargs.get("ddl_content") == ddl, (
+            "修复环必须把 state.ddl_content 传进修复 prompt（列名权威锚点）"
+        )
