@@ -13,6 +13,7 @@ dqc_tests_run=用例数、dqc_auto_fixes=success=True 数；
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 from src.aqueduct.engine.nodes.report import node_report
@@ -120,3 +121,48 @@ class TestProductivityBoardDqcCounts:
 
         assert captured["dqc_tests_run"] == 0
         assert captured["dqc_auto_fixes"] == 0
+
+
+class TestProductivityBoardScanScope:
+    """提效看板统计范围必须锚定本次运行的输出目录。
+
+    run10b 实录：report.py 调 execute() 不传 root → 工具默认 root="."（CWD=
+    项目根）→ 全库 glob 把 src/、tests/、examples/ 的 SQL/MD 全算进来，
+    22 个交付物的 run 统计出 470 MD / 310 小时，产出自欺数据。
+    修复契约：report.py 传 root=get_output_dir(state)，看板只统计本次运行产物。
+    """
+
+    def test_report_passes_run_output_dir_as_root(self):
+        state = _make_state()
+        captured: dict = {}
+        _run_node_report(state, captured)
+
+        from src.aqueduct.engine.nodes.helpers import get_output_dir
+
+        assert Path(captured["root"]) == get_output_dir(state)
+
+    def test_root_param_scans_only_that_tree(self):
+        """工具层契约回归：root 指向哪，就只统计哪个目录树（不含兄弟目录）。"""
+        import tempfile
+        from pathlib import Path
+
+        from src.aqueduct.tools.productivity import ProductivityTool
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            run_dir = base / "ui-test-run10b"
+            run_dir.mkdir()
+            (run_dir / "Phase4-etl.sql").write_text("select 1\n" * 10, encoding="utf-8")
+            (run_dir / "Phase6-报告.md").write_text("graph TD\n", encoding="utf-8")
+            # 兄弟目录（同一次临时根下的别的 run）不应被计入
+            other = base / "other-run"
+            other.mkdir()
+            (other / "noise.sql").write_text("select 2\n" * 5, encoding="utf-8")
+            (other / "noise.md").write_text("graph TD\n", encoding="utf-8")
+
+            result = ProductivityTool().execute(root=str(run_dir))
+
+        metrics = result.data["metrics"]
+        assert metrics["sql_lines"] == 10
+        assert metrics["doc_count"] == 1
+        assert metrics["lineage_graphs"] == 1

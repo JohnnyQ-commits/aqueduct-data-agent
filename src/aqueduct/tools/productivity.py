@@ -1,6 +1,7 @@
 """提效统计工具 — ProductivityTool。
 
-统计项目中生成的 SQL、DDL、MD 文档总量，计算自动修复成功率，生成提效看板。
+统计 root 目录（默认 CWD；管道调用方传本次运行输出目录）下生成的
+SQL、DDL、MD 文档总量，计算自动修复成功率，生成提效看板。
 """
 
 from __future__ import annotations
@@ -94,7 +95,7 @@ class ProductivityTool(BaseTool):
                 "## 1. 核心提效概览",
                 "| 指标项 | 统计数值 | 提效说明 |",
                 "| :--- | :--- | :--- |",
-                f"| **累计节省工时** | `{metrics['estimated_hours_saved']} 小时` | 相当于节省了约 {round(metrics['estimated_hours_saved'] / 8, 1)} 个开发人天 |",
+                f"| **本次交付节省工时** | `{metrics['estimated_hours_saved']} 小时` | 相当于节省了约 {round(metrics['estimated_hours_saved'] / 8, 1)} 个开发人天 |",
                 f"| **自动修复成功率** | {dqc_display} | {dqc_note} |",
                 "| **交付件自动化率** | `100%` | 所有 DDL/DQC/文档均由 Agent 自动生成 |",
                 "",

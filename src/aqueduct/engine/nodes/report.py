@@ -20,7 +20,7 @@ from ..contract import (
     validate_structure,
 )
 from ..state import WorkflowState
-from .helpers import call_llm, is_valid_sql, save_artifact
+from .helpers import call_llm, get_output_dir, is_valid_sql, save_artifact
 from .sql import wait_for_lineage
 
 logger = logging.getLogger(__name__)
@@ -338,6 +338,9 @@ def node_report(state: WorkflowState) -> WorkflowState:
             if not isinstance(dqc_data, list):
                 dqc_data = []
             prod_result = prod_tool.execute(
+                # 统计范围锚定本次运行的输出目录（run10b 实录：不传 root 时工具
+                # 默认 "." 按项目根全库 glob，src/tests/examples 全被算进来）
+                root=str(get_output_dir(state)),
                 dqc_tests_run=len(dqc_data),
                 dqc_auto_fixes=sum(1 for r in dqc_data if r.get("success")),
             )
