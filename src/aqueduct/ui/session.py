@@ -7,7 +7,8 @@
     生成器循环:                           Aqueduct().dev(...)  [interactive=True]
       events.get(timeout=0.5)  <──────    on_progress → events.put(("progress", …))
       yield 组件更新                       on_confirm → events.put(("confirm", …))
-                                           answers.get()   ← 阻塞管道线程等 UI 作答
+                                           answers.get(timeout=…)  ← 限时等 UI 作答，
+                                                                     超时按未作答继续降级
     确认按钮 → answers.put({...})  ──────→
                                            格式化 QA + 追加文件 + 更新 state
                                            events.put(("done", result))
@@ -42,6 +43,11 @@ DEV_PHASE_LABELS: list[tuple[str, str]] = [
     ("report", "报告交付"),
 ]
 
+# 等待 UI 作答的超时秒数——超时按「全部未作答继续」降级。
+# run 10 实录（2026-10-22）：原 answers.get() 无超时，原标签页丢失后
+# 管道线程静默冻结 47min（task log/产物三处静止）。
+ANSWER_TIMEOUT_SECONDS = 600
+
 
 @dataclass
 class ConfirmRequest:
@@ -67,9 +73,10 @@ class UiSession:
     （on_phase_complete 不经 dev() 暴露，不依赖它）。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, answer_timeout: float = ANSWER_TIMEOUT_SECONDS) -> None:
         self.events: queue.Queue = queue.Queue()
         self.answers: queue.Queue = queue.Queue()
+        self.answer_timeout = answer_timeout
         self.current_idx: int = 0
         # worker 线程引用（start_worker 创建）——is_alive 供 UI 防重复开始
         # 与刷新恢复判定（2026-10-16 实录：QA 等待中重复点开始 → 双 worker
@@ -109,8 +116,10 @@ class UiSession:
         self.events.put(("progress", idx, total))
 
     def on_confirm(self, state: WorkflowState) -> bool:
-        """Phase 1 交互确认：推送确认请求后阻塞等待 UI 作答。
+        """Phase 1 交互确认：推送确认请求后限时等待 UI 作答。
 
+        等待超过 answer_timeout 秒按「全部未作答继续」降级（页面丢失/
+        用户离开不再冻结管道，run 10 实录），errors 留痕。
         返回 True 续跑 / False 停止（halt）。
         """
         summary = state.get("requirement_summary", "")
@@ -121,7 +130,13 @@ class UiSession:
         request = ConfirmRequest(summary=summary, questions=questions)
         self.pending_confirm = request
         self.events.put(("confirm", request))
-        resp = self.answers.get()  # 阻塞管道线程直至 UI 作答
+        try:
+            resp = self.answers.get(timeout=self.answer_timeout)
+        except queue.Empty:
+            state.setdefault("errors", []).append(
+                f"Phase1 确认等待超时（{int(self.answer_timeout)}s），已按未作答继续"
+            )
+            resp = {"action": "continue", "answers": []}
         self.pending_confirm = None
         if resp.get("action") != "continue":
             return False

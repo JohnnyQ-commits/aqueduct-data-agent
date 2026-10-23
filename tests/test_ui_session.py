@@ -117,6 +117,46 @@ class TestConfirm:
         assert session.events.empty()
 
 
+class TestConfirmTimeout:
+    """answers.get 无超时 = 页面丢失后管道静默冻结（run 10 实录 47min）。
+
+    修复契约：等待作答限时，超时按「全部未作答继续」降级——
+    返回 True 续跑、QA 记录补 (未回答)、errors 留痕、面板事件照发。
+    """
+
+    def test_timeout_degrades_to_continue_unanswered(self, tmp_path):
+        from src.aqueduct.ui.session import ANSWER_TIMEOUT_SECONDS
+
+        assert ANSWER_TIMEOUT_SECONDS == 600
+        assert UiSession().answer_timeout == 600
+
+        summary = _summary_with_questions(2)
+        state = {
+            "requirement_summary": summary,
+            "metadata": {"output_dir": str(tmp_path)},
+        }
+        (tmp_path / "Phase1-需求理解摘要.md").write_text(summary, encoding="utf-8")
+
+        session = UiSession(answer_timeout=0.2)
+        ret = {}
+        t = threading.Thread(target=lambda: ret.update(val=session.on_confirm(state)))
+        t.start()
+        session.events.get(timeout=5)  # 等确认请求，之后故意不作答
+        t.join(timeout=5)
+
+        assert ret["val"] is True  # 降级继续，不是 halt
+        assert session.pending_confirm is None
+        # QA 记录落盘为未回答（文件 + state 摘要都可追溯）
+        assert "**A1**: (未回答)" in state["requirement_summary"]
+        content = (tmp_path / "Phase1-需求理解摘要.md").read_text(encoding="utf-8")
+        assert "### 用户澄清记录" in content
+        # errors 留痕（终态报告可见）
+        assert any("超时" in e for e in state.get("errors", []))
+        # 面板关闭事件照发（UI 生成器契约不变）
+        ev, _payload = session.events.get(timeout=5)
+        assert ev == "confirm_resolved"
+
+
 class TestPairAnswers:
     def test_pads_missing_answers(self):
         pairs = pair_answers(["问题1", "问题2"], ["答案一"])
