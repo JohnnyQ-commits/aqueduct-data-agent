@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 
@@ -16,6 +17,14 @@ from .base import BaseTool, ToolResult
 from .registry import register_tool
 
 logger = logging.getLogger(__name__)
+
+# 平台提交级限流（run10b 实录：20 用例 18 死「调用过于频繁」——~600ms
+# 拒绝非 SQL 缺陷，且引擎链每次降引擎都再烧一次提交配额，18 连死全是
+# 无信息量噪音）。同引擎指数退避重试 + 用例间固定间隔主动降速。
+_RE_RATE_LIMIT = re.compile(r"调用过于频繁|过于频繁|安全风险")
+
+RATE_LIMIT_RETRY_DELAYS: tuple[float, ...] = (5.0, 10.0, 20.0)  # 退避覆盖 35s 窗口
+BATCH_CASE_INTERVAL: float = 2.0  # 用例间间隔，防连发触发限流
 
 
 @register_tool
@@ -106,6 +115,9 @@ class SQLExecutorTool(BaseTool):
         batch_start = time.time()
 
         for idx, sql in enumerate(sqls):
+            if idx > 0:
+                # 用例间主动降速（run10b 实录：连发提交撞平台限流）
+                time.sleep(BATCH_CASE_INTERVAL)
             start = time.time()
             qr = self._execute_with_engine_chain(sql)
             elapsed_ms = int((time.time() - start) * 1000)
@@ -154,6 +166,15 @@ class SQLExecutorTool(BaseTool):
         last_qr = None
         for engine, attempt_sql in iter_engine_attempts(sql):
             last_qr = self._tool.execute(attempt_sql, engine=engine)
+            # 限流退避：同引擎重试，不烧引擎链配额；普通错误不 sleep
+            for delay in RATE_LIMIT_RETRY_DELAYS:
+                if last_qr.success or not _RE_RATE_LIMIT.search(last_qr.error or ""):
+                    break
+                logger.warning(
+                    "平台限流（调用过于频繁），%.0fs 后同引擎重试: engine=%s", delay, engine
+                )
+                time.sleep(delay)
+                last_qr = self._tool.execute(attempt_sql, engine=engine)
             if last_qr.success or is_timeout_error(last_qr.error):
                 return last_qr
         return last_qr

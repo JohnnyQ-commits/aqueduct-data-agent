@@ -122,8 +122,10 @@ class TestExecutorBatch:
         assert result.data["total"] == 0
         assert result.data["results"] == []
 
-    def test_execute_batch_partial_fail(self):
+    def test_execute_batch_partial_fail(self, monkeypatch):
         """部分失败不中断，结果包含每条状态。"""
+        # 限流治理的用例间间隔在单测里归零（生产 2s 防连发限流）
+        monkeypatch.setattr("src.aqueduct.tools.executor.BATCH_CASE_INTERVAL", 0.0)
         tool = get_tool("executor")
         _ = tool._tool  # 触发延迟初始化
         mock_adapter = MagicMock()
