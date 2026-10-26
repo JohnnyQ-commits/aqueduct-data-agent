@@ -426,8 +426,10 @@ class TestNodeRequirementGate:
         assert len(prompts) == 2
         assert saved["Phase2-设计方案.md"].startswith("> ⚠️")
         assert any("结构缺章" in e for e in errors)
-        # Phase1 也缺章（待确认问题），同样降级
-        assert saved["Phase1-需求理解摘要.md"].startswith("> ⚠️")
+        # Phase1 也缺章（待确认问题），同样降级（标题规范后 H1 先于横幅）
+        p1 = saved["Phase1-需求理解摘要.md"]
+        assert p1.startswith("# 需求理解摘要：")
+        assert "结构门禁告警" in p1
 
 
 def _report_state() -> dict:

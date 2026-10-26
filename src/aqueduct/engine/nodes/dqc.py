@@ -338,6 +338,9 @@ def node_dqc(state: WorkflowState) -> WorkflowState:
             llm_response = _generate_dqc_split(state)
 
         dqc_sql = extract_sql_block(llm_response)
+        # 文件头（目标表/用例数/调度参数语义）——头部是纯注释行，
+        # _parse_dqc_sql 按 `-- [` 拆分不受影响
+        dqc_sql = _dqc_file_header(state, dqc_sql)
 
         save_artifact(state, "Phase5-数据质量测试.sql", dqc_sql)
         state["dqc_result"] = dqc_sql
@@ -352,6 +355,14 @@ def node_dqc(state: WorkflowState) -> WorkflowState:
 
         # 尝试自动执行 DQC 测试用例
         _auto_execute_dqc(state, dqc_sql)
+
+        # 质量仪表盘（2026-10-22 对比实录：skill 有、CLI 缺的产物）——
+        # 执行与否都生成：跳过时如实标注原因，用例的监控语义可见
+        try:
+            dashboard = _generate_quality_dashboard(state, dqc_sql)
+            save_artifact(state, "Phase5-质量仪表盘.md", dashboard)
+        except Exception:
+            logger.warning("质量仪表盘生成失败，跳过", exc_info=True)
 
         elapsed = time.time() - start
         logger.info(
@@ -539,4 +550,129 @@ def _generate_dqc_execution_report(
         lines.append(f"| {i} | {name} | {status} | {time_str} | {note} |")
 
     lines.append("")
+    return "\n".join(lines)
+
+
+# 用例名形态：`-- [类别-子类] 描述`（DQC 模板契约，_parse_dqc_sql 同源）
+_RE_DQC_CASE_NAME = re.compile(r"^--\s*\[([^\]]+)\]")
+
+
+def _dqc_file_header(state: WorkflowState, dqc_sql: str) -> str:
+    """DQC SQL 文件头（2026-10-22 对比实录：CLI 的 DQC sql 直接以用例注释
+    开头，目标表/用例数/调度参数语义不可见）。
+
+    头部全部为 `--` 注释行且不含 `[`——_parse_dqc_sql 按 `-- [` 拆分，
+    头部行落入首用例前的无名块被丢弃，解析零影响。
+    """
+    cases = _parse_dqc_sql(dqc_sql)
+    cats = "、".join(sorted({_split_case_name(tc["name"])[0] for tc in cases}))
+    target = state.get("target_table", "") or "见 Phase3-表结构.sql"
+    lines = [
+        "-- ============================================================",
+        "-- Aqueduct Phase 5 · DQC 数据质量测试用例",
+        f"-- 目标表: {target}",
+        f"-- 用例数: {len(cases)}（类别: {cats or '未解析'}）",
+        "-- 调度参数: ${bizdate} 为业务日期 T-1，接入调度时按平台实际命名替换",
+        "-- 执行说明: 用例语义与接入方式见 Phase5-质量仪表盘.md",
+        "-- ============================================================",
+        "",
+    ]
+    return "\n".join(lines) + dqc_sql
+
+
+def _split_case_name(name: str) -> tuple[str, str]:
+    """用例名拆 (类别, 用例)：`唯一性-分区唯一` → (唯一性, 分区唯一)。
+
+    无 `-` 时用例列回退为全名，类别归「其他」。
+    """
+    m = _RE_DQC_CASE_NAME.match(name.strip())
+    content = m.group(1) if m else name.strip()
+    if "-" in content:
+        cat, case = content.split("-", 1)
+        return cat, case
+    return "其他", content
+
+
+def _generate_quality_dashboard(state: WorkflowState, dqc_sql: str) -> str:
+    """生成 Phase5 质量仪表盘（2026-10-22 对比实录：skill 有、CLI 缺的产物）。
+
+    skill 蓝本价值：类别分组概览 + 执行状态 + 门禁/监控分类 + 调度接入
+    说明。从既有结构化数据本地拼装（用例名解析 + dqc_results），零 LLM
+    调用；执行被跳过时如实标注原因，不冒充实测。
+    """
+    from datetime import datetime
+
+    test_cases = _parse_dqc_sql(dqc_sql)
+    results = state.get("dqc_results") or []
+    by_name = {r.get("name", ""): r for r in results}
+    skipped = state.get("dqc_execution_skipped")
+    reason = state.get("dqc_execution_reason", "")
+
+    rows: list[tuple[str, str, str, str, str]] = []  # (idx, cat, case, result, status)
+    cat_stats: dict[str, list[bool | None]] = {}
+    for i, tc in enumerate(test_cases, 1):
+        cat, case = _split_case_name(tc["name"])
+        if skipped:
+            result_note, status = "-", "⚪ 未执行"
+            cat_stats.setdefault(cat, []).append(None)
+        else:
+            r = by_name.get(tc["name"])
+            if r is None:
+                result_note, status = "未执行", "⚪"
+                cat_stats.setdefault(cat, []).append(None)
+            elif r.get("success"):
+                result_note, status = "PASS", "🟢"
+                cat_stats.setdefault(cat, []).append(True)
+            else:
+                err = str(r.get("error", ""))[:60]
+                result_note, status = f"FAIL（{err}）", "🔴"
+                cat_stats.setdefault(cat, []).append(False)
+        rows.append((str(i), cat, case, result_note, status))
+
+    n_cases = len(test_cases)
+    n_cats = len(cat_stats)
+    if skipped:
+        exec_note = f"未执行（原因：{reason or '未说明'}）——接入调度后按分区日期实测"
+    elif results:
+        exec_note = f"平台实测 {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+    else:
+        exec_note = "平台未执行（无凭证/健康检查未过）——接入调度后按分区日期实测"
+
+    lines = [
+        "# 质量仪表盘",
+        "",
+        f"> 对应用例：Phase5-数据质量测试.sql（{n_cases} 个用例，{n_cats} 大类别）",
+        f"> 执行状态：{exec_note}",
+        "",
+        "## 仪表盘概览",
+        "",
+        "| # | 类别 | 用例 | 结果 | 状态 |",
+        "|---|------|------|------|------|",
+    ]
+    for idx, cat, case, result_note, status in rows:
+        lines.append(f"| {idx} | {cat} | {case} | {result_note} | {status} |")
+
+    lines += [
+        "",
+        "## 类别汇总",
+        "",
+        "| 类别 | 用例数 | PASS | FAIL |",
+        "|------|--------|------|------|",
+    ]
+    for cat, flags in cat_stats.items():
+        passed = sum(1 for f in flags if f is True)
+        failed = sum(1 for f in flags if f is False)
+        lines.append(f"| {cat} | {len(flags)} | {passed} | {failed} |")
+
+    lines += [
+        "",
+        "## 接入调度说明",
+        "",
+        "1. 唯一性/业务反证/跨表一致性/边界类用例建议作**硬门禁**接入（结果非 0 告警/阻断）；"
+        "波动类为**监控信息**（记录趋势，超阈值排查）",
+        "2. 需将本文件用例接入平台 DQC 调度（依赖目标表任务完成后触发）"
+        "——未接入调度的用例只是文档，不构成持续监控",
+        "3. `${bizdate}` 等调度参数按平台调度系统实际命名替换（如 `${bizdate-1}`）",
+        "",
+    ]
     return "\n".join(lines)

@@ -291,7 +291,7 @@ def node_report(state: WorkflowState) -> WorkflowState:
                 design_missing = []
 
         design_doc = _assemble_design_doc(
-            requirement_name=req_name,
+            requirement_name=_display_name(state),
             design_scheme=state.get("design_scheme", ""),
             ddl_content=state.get("ddl_content", ""),
             sql_content=state.get("sql_content", ""),
@@ -501,6 +501,14 @@ def _assemble_design_doc(
     return "\n".join(parts)
 
 
+def _display_name(state: WorkflowState) -> str:
+    """交付物标题名：优先需求文档 H1 业务标题（requirement_title，标题
+    规范 2026-10-22 对比实录——CLI 曾用文件名 slug），回退 requirement_name。
+    """
+    md = state.get("metadata", {})
+    return md.get("requirement_title", "") or md.get("requirement_name", "unknown")
+
+
 def _generate_delivery_report(state: WorkflowState) -> str:
     """从工作流状态自动生成交付总报告。"""
     req_name = state.get("metadata", {}).get("requirement_name", "unknown")
@@ -510,7 +518,7 @@ def _generate_delivery_report(state: WorkflowState) -> str:
     lr = state.get("lineage_result") or {}
 
     lines = [
-        f"# {req_name} - 项目交付总报告",
+        f"# {_display_name(state)} - 项目交付总报告",
         "",
         f"> 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         "> 执行模式：开发模式",
@@ -744,7 +752,6 @@ def _format_table_schemas(table_schemas: dict[str, str]) -> str:
 
 def _generate_knowledge_doc_fallback(state: WorkflowState) -> str:
     """fallback: 纯 Python 截断拼接（无 LLM）。"""
-    req_name = state.get("metadata", {}).get("requirement_name", "unknown")
     requirement = state.get("requirement", "")
     design = state.get("design_scheme", "")
     ddl = state.get("ddl_content", "")
@@ -752,7 +759,7 @@ def _generate_knowledge_doc_fallback(state: WorkflowState) -> str:
     artifacts = state.get("artifacts", [])
 
     doc = [
-        f"# 知识沉淀 — {req_name}",
+        f"# 知识沉淀 — {_display_name(state)}",
         "",
         "> 自动生成于工作流执行完成（fallback 模式）",
         "",

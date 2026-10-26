@@ -166,6 +166,20 @@ def _parse_table_name(full_name: str) -> tuple[str, str]:
     return "", full_name
 
 
+def _extract_requirement_title(text: str, fallback: str) -> str:
+    """取需求文档首个 H1 作业务标题（交付物命名规范，2026-10-22 对比实录）。
+
+    skill 蓝本以业务名（如「网点每日收派件汇总」）命名交付物，CLI 曾直接
+    用文件名 slug。无 H1（或首个 H1 前出现更低级标题不影响——只认 `# `）
+    时回退 requirement_name。
+    """
+    for line in (text or "").split("\n"):
+        s = line.strip()
+        if s.startswith("# ") and len(s) > 2:
+            return s[2:].strip()
+    return fallback
+
+
 def _recall_history_context(table_names: list[str], project_root: Path | None = None) -> str:
     """domain_context 为空时的兜底：按源表名检索历史交付物沉淀。
 
@@ -956,6 +970,13 @@ def node_requirement(state: WorkflowState) -> WorkflowState:
                     }
                     ddl_content = ""
 
+        # 标题规范（2026-10-22 对比实录）：需求文档首个 H1 作业务标题——
+        # skill 以业务名命名交付物，CLI 曾直接用文件名 slug；摘要无 H1
+        # 时补齐（skill 蓝本所有交付物有 H1 标题）
+        req_title = _extract_requirement_title(requirement, req_name)
+        if not req_summary.lstrip().startswith("# "):
+            req_summary = f"# 需求理解摘要：{req_title}\n\n{req_summary}"
+
         # 保存需求理解摘要
         save_artifact(state, "Phase1-需求理解摘要.md", req_summary)
         state["requirement_summary"] = req_summary
@@ -976,6 +997,7 @@ def node_requirement(state: WorkflowState) -> WorkflowState:
             "requirement_parsed": "true",
             "design_done": "true",
             "ddl_done": "true" if ddl_content and len(ddl_content) > 50 else "false",
+            "requirement_title": req_title,
         }
 
         # OPT-7: 保存 manifest 供下次增量管道使用
