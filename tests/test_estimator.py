@@ -152,9 +152,7 @@ class TestReportFormat:
         assert any("ON" in line for line in report.splitlines())  # 笛卡尔积建议
 
     def test_no_risk_no_suggestion_section(self, write_sql):
-        est = write_sql(
-            "select t.a from dm.a t where t.inc_day='1' and t.b = (select 1)"
-        )
+        est = write_sql("select t.a from dm.a t where t.inc_day='1' and t.b = (select 1)")
         est.load_sql()
         est.check_risks()
         report = est.generate_report()
@@ -169,9 +167,7 @@ class TestScanVolumeSection:
     def test_appends_table_with_rows(self):
         from src.aqueduct.engine.nodes.sql import _append_scan_volume_section
 
-        profiles = {
-            "dm.a": "表: dm.a（探查分区 20261022，以下为平台实测数据）\n行数: 40482023"
-        }
+        profiles = {"dm.a": "表: dm.a（探查分区 20261022，以下为平台实测数据）\n行数: 40482023"}
         report = _append_scan_volume_section("# 资源成本预警", profiles)
         assert "逐表扫描量" in report
         assert "dm.a" in report
