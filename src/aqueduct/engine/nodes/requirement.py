@@ -6,6 +6,7 @@ import contextlib
 import logging
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 from ...memory.recall import KnowledgeRecall
@@ -163,6 +164,47 @@ def _parse_table_name(full_name: str) -> tuple[str, str]:
     if len(parts) == 2:
         return parts[0], parts[1]
     return "", full_name
+
+
+def _recall_history_context(table_names: list[str], project_root: Path | None = None) -> str:
+    """domain_context 为空时的兜底：按源表名检索历史交付物沉淀。
+
+    guid 勘误案（run 10b vs skill 对比）：skill 版发现「guid 系 AOI 长编码
+    非运单号」的关键 = 命中了历史项目的字段语义沉淀；本库 knowledge/ 未沉淀
+    该域时，output/ 的历史交付物仍可能带着勘误记录。复用 history.search_history
+    的中文子串匹配，拼装紧凑参考文本注入 Phase 1 prompt。无命中返回空串。
+    """
+    from ...memory.history import search_history
+    from .helpers import _PROJECT_ROOT
+
+    if not table_names:
+        return ""
+    try:
+        results = search_history(table_names, project_root or _PROJECT_ROOT)
+    except Exception:
+        logger.warning("历史交付物检索异常，跳过", exc_info=True)
+        return ""
+
+    lines: list[str] = []
+    for table, entry in results.items():
+        docs = entry.get("docs") or []
+        sqls = entry.get("sql_files") or []
+        domains = entry.get("domains") or []
+        if not (docs or sqls or domains):
+            continue
+        lines.append(f"[表 {table}]")
+        for doc in docs:
+            lines.append(f"  知识文档 {doc['path']}（{doc['hit_count']} 处命中）:")
+            lines.extend(f"    - {h}" for h in doc["hits"])
+        for sf in sqls:
+            lines.append(f"  历史交付 SQL {sf['path']}")
+        for d in domains:
+            lines.append(f"  语义模型 {d}")
+    return "\n".join(lines)[:_HISTORY_CTX_CAP]
+
+
+# 历史参考文本注入 prompt 的长度上限（防止海量命中把 Phase 1 prompt 撑爆）
+_HISTORY_CTX_CAP = 3000
 
 
 def _recall_domain_knowledge(state: WorkflowState) -> None:
@@ -778,12 +820,24 @@ def node_requirement(state: WorkflowState) -> WorkflowState:
     # 确定性数据探查（失败不阻塞）：对源表最新分区跑画像探查，
     # 结果注入需求理解 prompt——guid 口径歧义、枚举占位符类陷阱靠它识破。
     # 表名与 _query_table_schemas 同源（需求文本提取），保证探的是查过结构的表
-    table_profiles = _profile_source_tables(
-        state, _extract_table_names(state.get("requirement", ""))
-    )
+    source_tables = _extract_table_names(state.get("requirement", ""))
+    table_profiles = _profile_source_tables(state, source_tables)
     state["table_profiles"] = table_profiles
     if table_profiles:
         logger.info("数据探查覆盖 %d 张源表", len(table_profiles))
+
+    # P1-2 勘误兜底：domain_context 未命中语义库时，按源表名检索 output/
+    # 历史交付物沉淀注入参考——guid 案中 skill 的勘误关键就是命中了历史
+    # 项目的字段语义记录。语义库优先，命中即跳过（避免双源打架）
+    history_context = ""
+    if not state.get("domain_context"):
+        history_context = _recall_history_context(source_tables)
+        if history_context:
+            logger.info(
+                "历史交付物检索命中（%d 字符），注入 Phase 1 字段语义参考",
+                len(history_context),
+            )
+    state["history_context"] = history_context
 
     try:
         # OPT-5: 二合一 Skill（需求分析+方案设计）；DDL 由 B 路径并行生成
@@ -794,6 +848,7 @@ def node_requirement(state: WorkflowState) -> WorkflowState:
                 "domain_context": state.get("domain_context", ""),
                 "table_schemas": table_schemas,
                 "table_profiles": table_profiles,
+                "history_context": history_context,
             },
             state=state,
         )

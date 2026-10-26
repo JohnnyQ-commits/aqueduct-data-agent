@@ -31,6 +31,9 @@ VALID_PHASE1 = """- 目标表: dm.city_daily_stats
 
 ### 待确认问题
 无
+
+### 字段语义勘误
+需求字段表述与实证一致，无勘误
 """
 
 # requirement_and_design.tpl.md「输出格式 · 第二部分」示例（OPT-5 三合一，H3 小节）
@@ -326,7 +329,7 @@ _FULL_TRIPLE = (
     "## 需求理解摘要\n\n"
     "- 目标表: dm.city_daily_stats\n"
     "- 数据来源: dwd.order_detail\n\n"
-    "### 待确认问题\n无\n\n"
+    "### 待确认问题\n无\n\n### 字段语义勘误\n需求字段表述与实证一致，无勘误\n\n"
     "## 设计方案\n\n"
     "### 取数逻辑\n- 数据来源: dwd.order_detail\n\n"
     "### 字段映射\n| 目标字段 | 源字段 | 转换逻辑 |\n\n"

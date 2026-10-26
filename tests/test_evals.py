@@ -109,7 +109,8 @@ def _write_good_artifacts(out: Path) -> None:
     _write(
         out / "Phase1-需求理解摘要.md",
         "# 需求理解摘要\n\n- 目标表：dw_demo.dws_order_daily_stat\n\n"
-        "### 待确认问题\n- Q1: 统计粒度是否为城市？\n",
+        "### 待确认问题\n- Q1: 统计粒度是否为城市？\n\n"
+        "### 字段语义勘误\n需求字段表述与实证一致，无勘误\n",
     )
     _write(
         out / "Phase2-设计方案.md",

@@ -371,7 +371,8 @@ class TestPhase1ContractAcceptsTable:
             "## 需求理解摘要\n\n"
             "| 维度 | 说明 |\n|------|------|\n"
             "| 目标表 | db.t |\n\n"
-            "### 待确认问题\n1. x\n"
+            "### 待确认问题\n1. x\n\n"
+            "### 字段语义勘误\n需求字段表述与实证一致，无勘误\n"
         )
         assert validate_structure("Phase1-需求理解摘要.md", content) == []
 

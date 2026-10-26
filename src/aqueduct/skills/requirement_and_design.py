@@ -57,12 +57,18 @@ class RequirementAndDesignSkill(BaseSkill):
         else:
             table_profiles_text = "未探查（平台无 sql_execute 能力或探查失败）"
 
+        # 历史交付物参考（P1-2：domain_context 为空时由节点检索 output/ 沉淀）
+        history_context = context.state.get("history_context", "") or (
+            "无历史命中（该项目表名无历史交付物沉淀）"
+        )
+
         # 加载合并 Prompt 模板
         prompt = self.load_prompt_template(
             requirement_doc=requirement_doc,
             domain_context=context.state.get("domain_context", ""),
             table_schemas=table_schemas_text,
             table_profiles=table_profiles_text,
+            history_context=history_context,
             target_table=target_table,
         )
 
