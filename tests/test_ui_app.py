@@ -1,18 +1,24 @@
-"""ui/app.py 冒烟测试 — 需要 gradio（CI 无 gradio 时干净跳过）。"""
+"""ui/app.py — 快照轮询驱动单元测试（需要 gradio，CI 无 gradio 时干净跳过）。
 
+契约（2026-10-26 快照根治）：UI 生成器读 session.snapshot() 轮询比对，
+不再消费 events 队列——多标签页各自读同一份状态互不干扰，worker 结束
+以 result 字段为准（不是靠消费到 done 事件才能终止）。
+"""
+
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 gradio = pytest.importorskip("gradio")
 
+POLL = 0.01  # 测试用轮询间隔（monkeypatch ui_app.POLL_SECONDS）
 
-def test_create_app_returns_blocks():
-    """create_app 构建 Blocks 成功（线程仅在开始点击时由 _start 创建，构建期不跑管道）。"""
-    from src.aqueduct.ui.app import create_app
 
-    demo = create_app(requirement_text="预填需求")
-    assert isinstance(demo, gradio.Blocks)
+def _final_result(**overrides):
+    base = {"success": True, "halted": False, "errors": [], "artifacts": [], "degradations": []}
+    base.update(overrides)
+    return SimpleNamespace(**base)
 
 
 def _extract_start_fn(demo):
@@ -48,67 +54,113 @@ def _locate_components(demo):
 
 def _get(update, key):
     """gradio 6 的 gr.update() 返回 dict；兼容对象属性与裸值（State 可直接
-    yield session 本体）三种形态。"""
+    yield session 本体）两种形态。"""
     if isinstance(update, dict):
         return update.get(key)
     value = getattr(update, key, None)
     return value if value is not None else update
 
 
-def test_start_generator_consumes_event_stream(monkeypatch):
-    """_start 生成器必须能消费真实事件契约（回归：progress 是 3 元组，2 元组解包 ValueError）。
+class FakeSession:
+    """预演真实时序的假 session：开始后先挂起确认，随后落终态。
 
-    覆盖全事件流：progress → confirm → confirm_resolved → progress → done。
+    run()/start_worker() 不真跑管道；is_alive 恒 True（防重复开始与
+    恢复分支按存活处理）。
     """
+
+    def __init__(self):
+        self.current_idx = 0
+        self.pending_confirm = None
+        self.result = None
+        self.started = False
+
+    def is_alive(self):
+        return True
+
+    def start_worker(self, *args, **kwargs):
+        self.started = True
+        threading.Timer(0.02, self._raise_confirm).start()
+
+    def _raise_confirm(self):
+        self.current_idx = 1
+        self.pending_confirm = ConfirmRequestStub(summary="摘要", questions=["问题1"])
+        threading.Timer(0.05, self._finish).start()
+
+    def _finish(self):
+        self.current_idx = 7
+        self.pending_confirm = None
+        self.result = _final_result()
+
+    def render_progress(self):
+        from src.aqueduct.ui.session import DEV_PHASE_LABELS
+
+        lines = ["## 管道进度", ""]
+        for i, (_name, label) in enumerate(DEV_PHASE_LABELS, 1):
+            mark = "▶️" if i == self.current_idx else "✅" if i < self.current_idx else "⬜"
+            lines.append(f"- {mark} {i}/7 {label}")
+        return "\n".join(lines)
+
+
+class ConfirmRequestStub:
+    def __init__(self, summary, questions):
+        self.summary = summary
+        self.questions = questions
+
+
+@pytest.fixture(autouse=True)
+def fast_poll(monkeypatch):
     from src.aqueduct.ui import app as ui_app
-    from src.aqueduct.ui.session import ConfirmRequest, UiSession
 
-    class FakeSession(UiSession):
-        """预填事件流、run() 空转（不真跑管道），事件时序确定。"""
+    monkeypatch.setattr(ui_app, "POLL_SECONDS", POLL)
 
-        def __init__(self):
-            super().__init__()
-            self.events.put(("progress", 1, 7))
-            self.events.put(("confirm", ConfirmRequest(summary="摘要", questions=["问题1"])))
-            self.events.put(("confirm_resolved", None))
-            self.events.put(("progress", 2, 7))
-            self.events.put(
-                (
-                    "done",
-                    SimpleNamespace(
-                        success=True, halted=False, errors=[], artifacts=[], degradations=[]
-                    ),
-                )
-            )
 
-        def run(self, *args, **kwargs):
-            return
+class TestStartDrivesSnapshot:
+    def test_start_renders_confirm_then_final(self, monkeypatch):
+        """_start 快照轮询全链路：确认面板出现 → 终态渲染 → 生成器终止。"""
+        from src.aqueduct.ui import app as ui_app
 
-    monkeypatch.setattr(ui_app, "UiSession", FakeSession)
-    demo = ui_app.create_app()
-    start = _extract_start_fn(demo)
-    comp = _locate_components(demo)
+        # 必须替换 ui_app 命名空间的 UiSession——否则 _start 会起真管道打 LLM
+        monkeypatch.setattr(ui_app, "UiSession", FakeSession)
+        demo = ui_app.create_app()
+        start = _extract_start_fn(demo)
+        comp = _locate_components(demo)
 
-    updates = list(start("需求文本", None))
-    # _start 把 session 存入应用级单例槽（刷新恢复的依据）
-    assert demo._aq_session_holder["session"] is not None
+        updates = list(start("需求文本", None))
+        assert demo._aq_session_holder["session"].started
 
-    def _get(update, key):
-        """gradio 6 的 gr.update() 返回 dict；兼容对象属性两种形态。"""
-        return update[key] if isinstance(update, dict) else getattr(update, key)
+        # 确认面板出现（快照 pending_confirm 非 None）
+        confirm_yield = next(
+            u
+            for u in updates[1:]
+            if comp["group"] in u and _get(u[comp["group"]], "visible") is True
+        )
+        assert "问题1" in _get(confirm_yield[comp["qa_md"]], "value")
 
-    # 第一次 yield：运行中状态（按钮禁用）    assert _get(updates[0][comp["btn_start"]], "interactive") is False
-    # confirm 事件：问答面板可见、问题渲染（第一次 yield 也含 group 但 visible=False）
-    confirm_yield = next(
-        u for u in updates[1:] if comp["group"] in u and _get(u[comp["group"]], "visible") is True
-    )
-    assert _get(confirm_yield[comp["group"]], "visible") is True
-    assert "问题1" in _get(confirm_yield[comp["qa_md"]], "value")
-    # done 事件：终态横幅 + 按钮恢复
-    final = updates[-1]
-    assert "✅" in _get(final[comp["status"]], "value")
-    assert _get(final[comp["btn_start"]], "interactive") is True
-    # 生成器正常终止（收到 done 后 return，不抛异常）
+        # 终态：横幅 + 按钮恢复，生成器正常终止（result 字段落定即退出）
+        final = updates[-1]
+        assert "✅" in _get(final[comp["status"]], "value")
+        assert _get(final[comp["btn_start"]], "interactive") is True
+
+    def test_two_drivers_both_reach_final(self, monkeypatch):
+        """根治验证：两个驱动循环（开始 + 新标签恢复）同读快照都到终态。
+
+        旧 events 队列模型下 restore 会因事件被 start 消费完而永远等不到
+        done（挂死）；快照模型下各读各的，互不干扰。
+        """
+        from src.aqueduct.ui import app as ui_app
+
+        # 必须替换 ui_app 命名空间的 UiSession——否则 _start 会起真管道打 LLM
+        monkeypatch.setattr(ui_app, "UiSession", FakeSession)
+        demo = ui_app.create_app()
+        start = _extract_start_fn(demo)
+        restore = _extract_fn(demo, "_restore")
+        comp = _locate_components(demo)
+
+        updates_a = list(start("需求文本", None))
+        updates_b = list(restore())  # worker 存活（FakeSession.is_alive 恒 True）
+
+        assert "✅" in _get(updates_a[-1][comp["status"]], "value")
+        assert "✅" in _get(updates_b[-1][comp["status"]], "value")
 
 
 class TestDuplicateStartGuard:
@@ -117,14 +169,10 @@ class TestDuplicateStartGuard:
 
     def test_start_rejects_when_session_alive(self):
         from src.aqueduct.ui import app as ui_app
-        from src.aqueduct.ui.session import UiSession
 
         started = []
 
-        class AliveSession(UiSession):
-            def is_alive(self):
-                return True
-
+        class AliveSession(FakeSession):
             def start_worker(self, *args, **kwargs):
                 started.append(1)
 
@@ -146,7 +194,7 @@ class TestDuplicateStartGuard:
 
         started = []
 
-        class FakeSession(UiSession):
+        class DeadSession(UiSession):
             def is_alive(self):
                 return False
 
@@ -157,9 +205,9 @@ class TestDuplicateStartGuard:
                 pass
 
         # 必须替换 ui_app 命名空间的 UiSession——否则 _start 会起真管道打 LLM
-        monkeypatch.setattr(ui_app, "UiSession", FakeSession)
+        monkeypatch.setattr(ui_app, "UiSession", DeadSession)
         demo = ui_app.create_app()
-        demo._aq_session_holder["session"] = FakeSession()
+        demo._aq_session_holder["session"] = DeadSession()
         start = _extract_start_fn(demo)
 
         gen = start("需求文本", None)
@@ -168,40 +216,23 @@ class TestDuplicateStartGuard:
 
 
 class TestRestoreOnLoad:
-    """页面加载恢复（2026-10-16 实录：刷新页面丢失进度与 QA 面板，worker
-    不知情继续跑/永久卡死在等待作答）。恢复 = 接回单例 session 继续消费事件流。"""
+    """页面加载恢复：读快照重画（进度 + QA 面板），不依赖事件重放。"""
 
     def test_restore_reattaches_live_session_with_pending_confirm(self):
         from src.aqueduct.ui import app as ui_app
-        from src.aqueduct.ui.session import ConfirmRequest, UiSession
 
-        class LiveSession(UiSession):
-            def __init__(self):
-                super().__init__()
-                self.events.put(
-                    (
-                        "done",
-                        SimpleNamespace(
-                            success=True,
-                            halted=False,
-                            errors=[],
-                            artifacts=["a.sql"],
-                            degradations=[],
-                        ),
-                    )
-                )
-
-            def is_alive(self):
-                return True
-
-        session = LiveSession()
+        session = FakeSession()
         session.current_idx = 3
-        session.pending_confirm = ConfirmRequest(summary="摘要内容待恢复", questions=["问题1"])
+        session.pending_confirm = ConfirmRequestStub(summary="摘要内容待恢复", questions=["问题1"])
 
         demo = ui_app.create_app()
         demo._aq_session_holder["session"] = session
         restore = _extract_fn(demo, "_restore")
         comp = _locate_components(demo)
+        # 恢复后管道继续推进到终态（否则 _drive 轮询无退出条件）；
+        # 必须在 create_app 之后启动——建 Blocks 需数秒，提前启动会把
+        # pending_confirm 提前清掉，恢复面板断言就永远等不到了
+        threading.Timer(0.1, session._finish).start()
 
         updates = list(restore())
         # 首个 yield：进度快照 + QA 面板重挂 + session 重新挂载（作答通道接回）
@@ -211,16 +242,13 @@ class TestRestoreOnLoad:
         assert "摘要内容待恢复" in _get(first[comp["qa_md"]], "value")
         assert _get(first[comp["btn_start"]], "interactive") is False
         assert _get(first[comp["state"]], "value") is session
-        # 后续继续消费事件流直到 done（终态渲染，生成器终止）
-        final = updates[-1]
-        assert "✅" in _get(final[comp["status"]], "value")
 
     def test_restore_empty_when_no_session(self):
         from src.aqueduct.ui import app as ui_app
 
         demo = ui_app.create_app()
         restore = _extract_fn(demo, "_restore")
-        assert list(restore()) == [{}] or list(restore()) == []
+        assert list(restore()) == []
 
     def test_restore_renders_last_result_after_finish(self):
         from src.aqueduct.ui import app as ui_app
@@ -233,12 +261,7 @@ class TestRestoreOnLoad:
         session = DeadSession()
         demo = ui_app.create_app()
         demo._aq_session_holder["session"] = session
-        demo._aq_session_holder["last_result"] = (
-            session,
-            SimpleNamespace(
-                success=True, halted=False, errors=[], artifacts=["a.sql", "b.md"], degradations=[]
-            ),
-        )
+        demo._aq_session_holder["last_result"] = (session, _final_result(artifacts=["a.sql"]))
         restore = _extract_fn(demo, "_restore")
         comp = _locate_components(demo)
 

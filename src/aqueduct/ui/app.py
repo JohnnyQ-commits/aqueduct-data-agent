@@ -1,7 +1,7 @@
 """最小 Gradio Web UI — Aqueduct 数据开发助手。
 
-线程模型：worker 线程跑 Aqueduct().dev()（阻塞），经 UiSession 的
-events/answers 两个 queue 与 UI 握手（见 session.py 模块文档）。
+线程模型：worker 线程跑 Aqueduct().dev()（阻塞）更新 UiSession 状态字段，
+UI 生成器快照轮询驱动组件更新（见 session.py 模块文档）。
 本模块是包内唯一 import gradio 的地方。
 
 已知限制（单会话演示定位）：
@@ -18,11 +18,14 @@ events/answers 两个 queue 与 UI 握手（见 session.py 模块文档）。
 
 from __future__ import annotations
 
-import queue
+import time
 
 import gradio as gr
 
 from .session import ConfirmRequest, UiSession
+
+# 快照轮询间隔（秒）——UI 生成器每隔这么久读一次 session 快照比对。
+POLL_SECONDS = 0.5
 
 
 def _format_confirm_md(req: ConfirmRequest) -> str:
@@ -149,14 +152,13 @@ def create_app(
                 deliverables: gr.update(value=None),
                 session_state: session,
             }
-            yield from _consume(session, running)
+            yield from _drive(session, running)
 
         def _restore():
-            """页面加载恢复：接回运行中的单例 session（修复刷新丢进度/QA 面板）。
+            """页面加载恢复：读快照重画进度与 QA 面板，不依赖事件重放。
 
-            恢复 = 重挂 session 到 gr.State + 继续消费事件流（生成器形态），
-            不是静态快照——done 后照常渲染终态。无运行中任务时若存在上一轮
-            终态快照则渲染之，否则不更新（首屏默认）。
+            新标签页与原标签页各读各的快照（互不抢事件），done 后照常渲染
+            终态。无运行中任务时若存在上一轮终态快照则渲染之，否则不更新。
             """
             session = holder["session"]
             if session is not None and session.is_alive():
@@ -170,35 +172,62 @@ def create_app(
                     first[qa_group] = gr.update(visible=True)
                     first[qa_md] = gr.update(value=_format_confirm_md(session.pending_confirm))
                     first[answers_tb] = gr.update(value="")
-                yield from _consume(session, first)
+                yield from _drive(session, first)
                 return
             last = holder.get("last_result")
             if last is not None and last[0] is session:
                 yield _final_update(session, last[1])
 
-        def _consume(session: UiSession, first_yield: dict):
-            """事件消费循环：_start 与 _restore 共用（恢复后事件不丢）。"""
+        def _drive(session: UiSession, first_yield: dict):
+            """快照轮询驱动：_start 与 _restore 共用（快照根治契约）。
+
+            每隔 POLL_SECONDS 读一次 session 快照，与上次渲染比对，有变化
+            才 yield——多标签页各自读同一份状态互不干扰（旧 events 队列
+            模型下第二个标签会拿不到事件）；worker 结束以 result 字段为准，
+            生成器自然终止（不靠消费到 done 事件）。
+            """
             yield first_yield
 
+            last_idx = session.current_idx
+            last_confirm = session.pending_confirm
+            if session.result is not None:  # 进入循环前已终态（恢复迟到场景）
+                holder["last_result"] = (session, session.result)
+                yield _final_update(session, session.result)
+                return
+
             while True:
-                try:
-                    ev, *payload = session.events.get(timeout=0.5)
-                except queue.Empty:
-                    continue
-                if ev == "progress":
-                    yield {progress_md: gr.update(value=session.render_progress())}
-                elif ev == "confirm":
-                    yield {
-                        qa_group: gr.update(visible=True),
-                        qa_md: gr.update(value=_format_confirm_md(payload[0])),
-                        answers_tb: gr.update(value=""),
-                    }
-                elif ev == "confirm_resolved":
-                    yield {qa_group: gr.update(visible=False)}
-                elif ev == "done":
-                    holder["last_result"] = (session, payload[0])
-                    yield _final_update(session, payload[0])
+                time.sleep(POLL_SECONDS)
+                idx = session.current_idx
+                confirm = session.pending_confirm
+                result = session.result
+
+                if result is not None:
+                    holder["last_result"] = (session, result)
+                    yield _final_update(session, result)
                     return
+                if not session.is_alive():
+                    # 防御兜底：worker 已死但 result 未落（正常路径 run() 必落 result）
+                    yield {
+                        status_md: gr.update(value="⚠️ 任务线程已退出但未落终态，请检查输出目录。"),
+                        btn_start: gr.update(interactive=True),
+                        session_state: None,
+                    }
+                    return
+
+                changed = {}
+                if idx != last_idx:
+                    last_idx = idx
+                    changed[progress_md] = gr.update(value=session.render_progress())
+                if confirm is not last_confirm:
+                    last_confirm = confirm
+                    if confirm is not None:
+                        changed[qa_group] = gr.update(visible=True)
+                        changed[qa_md] = gr.update(value=_format_confirm_md(confirm))
+                        changed[answers_tb] = gr.update(value="")
+                    else:
+                        changed[qa_group] = gr.update(visible=False)
+                if changed:
+                    yield changed
 
         def _confirm(text: str, session: UiSession | None):
             if session is not None:
