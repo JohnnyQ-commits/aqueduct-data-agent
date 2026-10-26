@@ -330,14 +330,52 @@ def _auto_validate(state: WorkflowState, sql_path: str) -> None:
             f"- **文件**: {vr.get('filename', sql_path)}",
             f"- **ERROR**: {vr.get('error_count', 0)} 个",
             f"- **WARN**: {vr.get('warn_count', 0)} 个",
-            "",
         ]
-        for issue in vr.get("issues", []):
-            level = issue.get("level", "INFO")
-            msg = issue.get("message", "")
-            line = issue.get("line", "")
-            report_lines.append(f"- [{level}] Line {line}: {msg}")
-        save_artifact(state, "Phase4-SQL校验报告.md", "\n".join(report_lines))
+        # 检查项结果表格（2026-10-22 格式对齐 skill 深度）：13 项逐项 ✅/❌，
+        # 通过态可见——只给 issues 列表时无法区分「查过没问题」和「没查」
+        checks = vr.get("checks") or []
+        if checks:
+            report_lines += [
+                "",
+                "## 检查项结果",
+                "",
+                "| 检查项 | ERROR | WARN | 结果 |",
+                "|--------|-------|------|------|",
+            ]
+            for chk in checks:
+                err, warn = chk.get("error", 0), chk.get("warn", 0)
+                if err:
+                    status = f"❌ {err} ERROR"
+                elif warn:
+                    status = f"⚠️ {warn} WARN"
+                else:
+                    status = "✅ 通过"
+                report_lines.append(f"| {chk.get('check', '')} | {err} | {warn} | {status} |")
+
+        # 问题明细：逐条 issue 全文保留（构造性锚点——修复 prompt 与
+        # 人工排障都依赖消息内嵌的原行片段与改写公式，不可省略）
+        issues = vr.get("issues", [])
+        if issues:
+            report_lines += ["", "## 问题明细", ""]
+            report_lines.extend(
+                f"- [{i.get('level', 'INFO')}] Line {i.get('line', '')}: {i.get('message', '')}"
+                for i in issues
+            )
+
+        # 方言专项：平台 Hive 不支持函数是试跑必炸项（run 3 实录），
+        # 从 issues 按 check 标签过滤单列，提升可见性
+        report_lines += ["", "### 方言兼容", ""]
+        dialect_issues = [i for i in vr.get("issues", []) if i.get("check") == "平台方言函数"]
+        if dialect_issues:
+            report_lines.extend(f"- ❌ {d.get('message', '')}" for d in dialect_issues)
+        else:
+            report_lines.append("- ✅ 未检出平台方言不兼容函数")
+
+        # 探查画像引用（平台实测记录节）：量级感知是报告的核心价值之一
+        report_md = _append_scan_volume_section(
+            "\n".join(report_lines), state.get("table_profiles") or {}
+        )
+        save_artifact(state, "Phase4-SQL校验报告.md", report_md)
         logger.info(
             "SQL 校验完成: %d errors, %d warnings",
             vr.get("error_count", 0),
@@ -558,6 +596,9 @@ def _auto_trial_run(state: WorkflowState, sql_path: str) -> None:
             f"- **测试语句数**: {trial['tested']}/{trial['total']}",
             f"- **通过**: {trial['passed']}",
             f"- **失败**: {len(trial['errors'])}",
+            # 试跑形态显式声明（2026-10-22 格式对齐）：LIMIT 采样只验证
+            # 语法/字段对齐/分区剪枝，通过≠全量调度规模可跑
+            "- **运行形态**: LIMIT 10 采样验证（非全量运行，量级参照见下方探查实测）",
             "",
         ]
         if trial.get("timeouts"):
@@ -594,7 +635,11 @@ def _auto_trial_run(state: WorkflowState, sql_path: str) -> None:
                 line = f"- ✅ SELECT #{n}"
             report_lines.append(line)
 
-        save_artifact(state, "Phase4-试跑报告.md", "\n".join(report_lines))
+        # 探查画像引用：全量运行的输入量级参照（LIMIT 试跑给不了的感知）
+        report_md = _append_scan_volume_section(
+            "\n".join(report_lines), state.get("table_profiles") or {}
+        )
+        save_artifact(state, "Phase4-试跑报告.md", report_md)
 
     except Exception:
         logger.warning("试跑验证失败，跳过", exc_info=True)
@@ -1025,6 +1070,54 @@ def wait_for_lineage(state: WorkflowState) -> None:
             state.pop("_lineage_executor", None)
 
 
+_RE_SCAN_PARTITION = re.compile(r"^表:\s*(\S+?)[（(].*?探查分区\s*(\S+?)[，,]", re.MULTILINE)
+
+
+def _append_scan_volume_section(report_md: str, table_profiles: dict) -> str:
+    """成本预警拼装「逐表扫描量」节（skill 蓝本对齐）。
+
+    探查 profiles 里有现成的分区行数实测——量级感知（4000 万 vs 17 万）是
+    成本预警的核心价值，纯风险清单给不了。探查超时/失败的表如实标注，
+    不冒充实测。无探查数据时原样返回（开源离线模式零开销）。
+    """
+    if not table_profiles:
+        return report_md
+
+    rows: list[str] = []
+    for table, profile in table_profiles.items():
+        table = str(table)
+        partition, row_cnt = "-", "-"
+        m = _RE_SCAN_PARTITION.search(str(profile))
+        if m:
+            table, partition = m.group(1), m.group(2)
+        m_cnt = re.search(r"^行数:\s*(\d+)\s*$", str(profile), re.MULTILINE)
+        if m_cnt:
+            row_cnt = f"{int(m_cnt.group(1)):,}"
+        else:
+            m_fail = re.search(r"^行数:\s*(.+)$", str(profile), re.MULTILINE)
+            if m_fail:
+                row_cnt = m_fail.group(1).strip()
+        rows.append(f"| {table} | {partition} | {row_cnt} |")
+
+    if not rows:
+        return report_md
+
+    section = "\n\n".join(
+        [
+            "",
+            "## 逐表扫描量（探查实测）",
+            "",
+            "| 源表 | 探查分区 | 分区行数 |",
+            "|------|---------|---------|",
+            *rows,
+            "",
+            "> 行数为最新分区平台实测；总扫描量≈分区行数×日分区数，"
+            "调度前请结合分区保留策略评估。探查超时/失败的表以原文标注，未实测。",
+        ]
+    )
+    return report_md + section
+
+
 def _auto_cost_estimate(state: WorkflowState, sql_path: str) -> None:
     """自动运行成本预估。"""
     try:
@@ -1051,6 +1144,8 @@ def _auto_cost_estimate(state: WorkflowState, sql_path: str) -> None:
 
         report_md = cost_result.data.get("report", "")
         if report_md:
+            # skill 蓝本对齐：逐表扫描量表（探查 profiles 有现成行数实测）
+            report_md = _append_scan_volume_section(report_md, state.get("table_profiles") or {})
             save_artifact(state, "Phase4-成本预警.md", report_md)
         logger.info("成本预估完成")
     except Exception:

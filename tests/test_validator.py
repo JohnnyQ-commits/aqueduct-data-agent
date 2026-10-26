@@ -1019,3 +1019,59 @@ class TestPartitionBoundGuard:
     def test_comment_only_occurrence_ignored(self):
         sql = "-- 历史写法: where inc_day <= '${bizdate}'\nselect 1 as x from t;\n"
         assert self._bound_issues(sql) == []
+
+
+class TestChecksSummary:
+    """校验报告格式对齐（2026-10-22 对比实录）：run() 返回逐检查项结果汇总。
+
+    只给 issues 列表时「通过项」全部不可见，报告渲染不出 skill 蓝本的
+    检查项结果表格（13 行逐项 ✅/❌）。issues 同时带 check 标签，
+    方言专项节按标签过滤。
+    """
+
+    CLEAN_SQL = (
+        "select order_id, count(1) as cnt\n"
+        "from dw_demo.dwd_order_info_di\n"
+        "where inc_day = '20260101'\n"
+        "group by order_id;"
+    )
+
+    def test_run_returns_checks_list(self):
+        path = _write_sql(self.CLEAN_SQL)
+        try:
+            result = Validator(path).run()
+            checks = result["checks"]
+            assert len(checks) == 13
+            assert all(c["error"] == 0 and c["warn"] == 0 and c["info"] == 0 for c in checks), (
+                "干净 SQL 全部检查项应零问题"
+            )
+            labels = [c["check"] for c in checks]
+            assert "SELECT * 禁止" in labels
+            assert "平台方言函数" in labels
+            assert "分区谓词上下界" in labels
+        finally:
+            path.unlink()
+
+    def test_issues_stamped_with_check_label(self):
+        path = _write_sql("SELECT * FROM dm.table_a\nwhere inc_day = '20260101';\n")
+        try:
+            result = Validator(path).run()
+            assert result["issues"][0]["check"] == "SELECT * 禁止"
+            row = next(c for c in result["checks"] if c["check"] == "SELECT * 禁止")
+            assert row["error"] == 1
+            others = [c for c in result["checks"] if c["check"] != "SELECT * 禁止"]
+            assert all(c["error"] == 0 for c in others if c["check"] != "关键字小写")
+        finally:
+            path.unlink()
+
+    def test_dialect_issue_tagged(self):
+        path = _write_sql(
+            "select a / nullif(b, 0) as x\nfrom dm.table_a\nwhere inc_day = '20260101';\n"
+        )
+        try:
+            result = Validator(path).run()
+            dialect = [i for i in result["issues"] if i.get("check") == "平台方言函数"]
+            assert dialect, "nullif 应命中方言检查并带标签"
+            assert any("nullif" in i["message"] for i in dialect)
+        finally:
+            path.unlink()

@@ -47,6 +47,16 @@ def _strip_noise(sql: str) -> str:
     return sql
 
 
+# 风险 → 处理建议映射（2026-10-22 格式对齐 skill 深度：光报风险不给
+# 处理动作，等于把排障成本转嫁给开发者）
+_RISK_SUGGESTIONS: tuple[tuple[str, str], ...] = (
+    ("缺少 WHERE", "确认是否为全表聚合场景；无分区键的小维表可豁免，大表必须补过滤条件"),
+    ("缺失分区过滤", "补充 inc_day 等值或年份窗口下界谓词（子查询/最内层括号块也需覆盖），避免全表扫描"),
+    ("笛卡尔积", "核对每处 JOIN 均有 ON/USING 关联条件，复合关联键的多条件写在同一 ON 中"),
+    ("关联表数量较多", "查看执行计划；必要时拆分为多段 SQL 或临时表，降低单作业 shuffle 规模"),
+)
+
+
 class CostEstimator:
     """资源成本预估器（核心逻辑，与原脚本保持一致）。
 
@@ -105,7 +115,7 @@ class CostEstimator:
     def generate_report(self) -> str:
         """生成 Markdown 格式的预估报告。"""
         report = [
-            "### 资源成本预估报告",
+            "# 资源成本预警",
             f"- **分析对象**: `{self.sql_file.name}`",
             f"- **来源表数量**: {len(self.tables)}",
             "- **风险评估**:",
@@ -120,6 +130,16 @@ class CostEstimator:
             report.append("- **资源预警级别**: 🔴 高")
         else:
             report.append("- **资源预警级别**: 🟢 低")
+
+        if self.risks:
+            report.append("")
+            report.append("### 处理建议")
+            for risk in self.risks:
+                suggestion = next(
+                    (s for keyword, s in _RISK_SUGGESTIONS if keyword in risk),
+                    "结合执行计划评估该风险的影响面与处理优先级",
+                )
+                report.append(f"- {suggestion}")
         return "\n".join(report)
 
     def update_design_doc(self, design_file: str | Path) -> bool:
@@ -129,6 +149,9 @@ class CostEstimator:
             return False
 
         report = self.generate_report()
+        # 设计文档自身有标题层级，内嵌报告的 H1 降为粗体行
+        if report.startswith("# 资源成本预警"):
+            report = "**资源成本预警**" + report[len("# 资源成本预警") :]
         content = design_path.read_text(encoding="utf-8")
 
         section_header = "## 十、资源成本预估"

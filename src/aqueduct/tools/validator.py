@@ -23,6 +23,7 @@ class Issue(TypedDict):
     level: str  # "ERROR" | "WARN" | "INFO"
     message: str
     line: int | None
+    check: str  # 所属检查项显示名（run() 执行时打标，供报告方言专项节过滤）
 
 
 # Validator 专用正则（不与其他工具共享）
@@ -62,6 +63,26 @@ _RE_UNSUPPORTED_FUNC = re.compile(r"\b(" + "|".join(_UNSUPPORTED_FUNCS) + r")\s*
 # nullif 已移除——平台不支持该函数（run 3 实录），不能再视为已保护
 _DIV_DENOM_SAFE = {"nvl", "coalesce", "if", "case", "count"}
 _RE_LINE_COMMENT = re.compile(r"--.*$")
+
+
+# 检查项注册表：(显示名, 方法名)——run() 按序执行并汇总逐项结果。
+# 校验报告的「检查项结果」表格由此渲染（2026-10-22 格式对齐 skill 深度：
+# 只给 issues 列表时通过项全部不可见）。
+_CHECK_REGISTRY: tuple[tuple[str, str], ...] = (
+    ("SELECT * 禁止", "check_select_star"),
+    ("分区过滤", "check_partition_filter"),
+    ("关键字小写", "check_keyword_case"),
+    ("除法判零保护", "check_division"),
+    ("JOIN 关联条件", "check_join_without_on"),
+    ("SUM 空值处理", "check_nvl"),
+    ("分号结尾", "check_strict"),
+    ("CTE 禁止", "check_cte"),
+    ("分区字段违禁词", "check_forbidden_partition_cols"),
+    ("CROSS JOIN 禁止", "check_cross_join"),
+    ("临时表库名前缀", "check_tmp_database"),
+    ("平台方言函数", "check_unsupported_functions"),
+    ("分区谓词上下界", "check_partition_bound"),
+)
 
 
 def _strip_literals_and_comments(line: str) -> str:
@@ -112,6 +133,7 @@ class Validator:
                 "level": level,
                 "message": message,
                 "line": line_num,
+                "check": getattr(self, "_current_check", None),
             }
         )
 
@@ -454,25 +476,25 @@ class Validator:
             self.content = self.filepath.read_text(encoding="utf-8")
         self.lines = self.content.split("\n")
 
-        self.check_select_star()
-        self.check_partition_filter()
-        self.check_keyword_case()
-        self.check_division()
-        self.check_join_without_on()
-        self.check_nvl()
-        self.check_strict()
-        self.check_cte()
-        self.check_forbidden_partition_cols()
-        self.check_cross_join()
-        self.check_tmp_database()
-        self.check_unsupported_functions()
-        self.check_partition_bound()
+        checks: list[dict[str, Any]] = []
+        for label, method in _CHECK_REGISTRY:
+            before = len(self.results)
+            self._current_check = label
+            getattr(self, method)()
+            new = self.results[before:]
+            counts = {
+                lvl.lower(): sum(1 for r in new if r["level"] == lvl)
+                for lvl in ("ERROR", "WARN", "INFO")
+            }
+            checks.append({"check": label, **counts})
+        self._current_check = None
 
         return {
             "filename": self.filepath.name if self._content is None else "<content>",
             "error_count": len([r for r in self.results if r["level"] == "ERROR"]),
             "warn_count": len([r for r in self.results if r["level"] == "WARN"]),
             "issues": self.results,
+            "checks": checks,
         }
 
 
