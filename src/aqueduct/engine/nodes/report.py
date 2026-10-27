@@ -585,16 +585,29 @@ def _generate_delivery_report(state: WorkflowState) -> str:
             "",
             "## 四、上下游依赖",
             "",
+            f"**目标表**: `{state.get('target_table') or '见 Phase3-表结构.sql'}`",
+            "",
             "**上游**:",
         ]
     )
-    for src in lr.get("sources", []):
-        lines.append(f"- `{src}`")
+    sources = list(lr.get("sources", []))
+    if sources:
+        for src in sources:
+            lines.append(f"- `{src}`")
+        lines.append("")
+        lines.append(
+            "> 注：上游分区口径以 Phase6-Design.md「上下游依赖」节为准"
+            "（一般为 T-1 分区，即 `inc_day = '${bizdate}'`）。"
+        )
+    else:
+        lines.append("- 未识别（血缘解析未产出源表；以 Phase6-Design.md 依赖节为准）")
     lines.extend(
         [
             "",
             "**下游**:",
-            "- 待业务方确认",
+            "- DQC 调度：`Phase5-数据质量测试.sql` 中各用例依赖本表当日分区产出后执行"
+            "（执行状态见 [Phase5-质量仪表盘.md](Phase5-质量仪表盘.md)）",
+            "- 业务下游：待业务方确认",
             "",
             "---",
             "",
@@ -625,7 +638,20 @@ def _generate_delivery_report(state: WorkflowState) -> str:
         [
             "---",
             "",
-            "## 六、交付物清单",
+            "## 六、上线步骤建议",
+            "",
+            "1. **建表**：在数据平台执行 `Phase3-表结构.sql` 中的 DDL 建目标表。",
+            "2. **创建调度任务**：将 `Phase4-ETL查询.sql` 配置为平台调度任务，调度参数"
+            " `${bizdate}` 绑定 T-1（运行日期前一天）。",
+            "3. **配置上游依赖**：按 Phase6-Design.md「上下游依赖」节挂调度依赖"
+            "（上游明细表 T-1 分区、维表当日分区；以设计文档为准）。",
+            "4. **接入 DQC**：将 `Phase5-数据质量测试.sql` 中各用例配置为调度后校验"
+            "（硬门禁/监控分类见 [Phase5-质量仪表盘.md](Phase5-质量仪表盘.md)）。",
+            "5. **首日抽查**：首次产出后人工抽查指标值，建立波动基线；此后由 DQC 监控兜底。",
+            "",
+            "---",
+            "",
+            "## 七、交付物清单",
             "",
             "| 文件 | 用途 | 状态 |",
             "|------|------|------|",
@@ -646,7 +672,7 @@ def _generate_delivery_report(state: WorkflowState) -> str:
     lines.append("")
 
     if errors:
-        lines.extend(["---", "", "## 七、执行错误", ""])
+        lines.extend(["---", "", "## 八、执行错误", ""])
         for err in errors:
             lines.append(f"- {err}")
         lines.append("")

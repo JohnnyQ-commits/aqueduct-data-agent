@@ -158,8 +158,9 @@ class TestDeliveryReportConfirmations:
         assert "2 项" in report, "应标注数量"
         assert "Phase5-parallel_test_审查报告.md" in report, "应链接审查报告"
         # 后续节顺延编号
-        assert "## 六、交付物清单" in report
-        assert "## 七、执行错误" not in report or "## 七、" in report
+        assert "## 六、上线步骤建议" in report
+        assert "## 七、交付物清单" in report
+        assert "## 八、执行错误" not in report or "## 八、" in report
 
     def test_no_confirmations_shows_none(self):
         """无 Confirm（审查未跑或零待确认）→ 节在但显示无，编号不变。"""
@@ -168,13 +169,58 @@ class TestDeliveryReportConfirmations:
 
         assert "## 五、待确认事项（审查）" in report
         assert "无待确认事项" in report
-        assert "## 六、交付物清单" in report
+        assert "## 六、上线步骤建议" in report
+        assert "## 七、交付物清单" in report
 
-    def test_errors_section_renumbered_to_seven(self):
-        """有错误时错误节顺延为七（原六）。"""
+    def test_errors_section_renumbered_to_eight(self):
+        """有错误时错误节顺延为八（上线步骤节插入后原七顺延）。"""
         state = _make_state()
         state["errors"] = ["Phase2 降级: 某错误"]
         report = self._report(state)
 
-        assert "## 七、执行错误" in report
+        assert "## 八、执行错误" in report
         assert "Phase2 降级: 某错误" in report
+
+
+class TestDeliveryReportLaunchPlan:
+    """P3（run10b vs skill 对比）：skill 交付总报告有「上线步骤建议」5 步
+    与真实上下游取值；CLI 报告两者全缺——下游硬编码「待业务方确认」，
+    上线动作靠人肉回忆。"""
+
+    @staticmethod
+    def _report(state) -> str:
+        from src.aqueduct.engine.nodes.report import _generate_delivery_report
+
+        return _generate_delivery_report(state)
+
+    def test_launch_steps_section(self):
+        state = _make_state()
+        state["target_table"] = "dm.t_summary"
+        report = self._report(state)
+        assert "## 六、上线步骤建议" in report
+        assert "Phase3-表结构.sql" in report, "建表步骤应引用 DDL 交付物"
+        assert "${bizdate}" in report, "调度参数语义"
+        assert "Phase5-质量仪表盘.md" in report, "DQC 接调度应引用仪表盘"
+        assert "dm.t_summary" in report
+
+    def test_upstream_lists_sources_with_partition_note(self):
+        state = _make_state()
+        report = self._report(state)
+        assert "`t`" in report
+        assert "bizdate" in report, "应有分区口径注记（以设计方案为准）"
+
+    def test_upstream_missing_honest(self):
+        state = _make_state()
+        state["lineage_result"] = {}
+        report = self._report(state)
+        assert "未识别" in report
+
+    def test_downstream_dqc_scheduling_dependency(self):
+        state = _make_state()
+        report = self._report(state)
+        assert "DQC 调度" in report, "首个下游=DQC 调度依赖目标表产出"
+
+    def test_artifact_list_renumbered_to_seven(self):
+        state = _make_state()
+        report = self._report(state)
+        assert "## 七、交付物清单" in report
