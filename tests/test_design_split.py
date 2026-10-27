@@ -143,7 +143,7 @@ def _assemble(state: dict, background: str = "背景正文。", questions: str =
 
 
 class TestAssembleDesignDoc:
-    """本地拼装：6 章头永远在场，代码块逐字嵌入。"""
+    """本地拼装：6 章头永远在场，血缘图逐字嵌入，DDL/SQL 引用交付物文件。"""
 
     def test_contains_all_six_sections_in_order(self):
         doc = _assemble(_make_state())
@@ -157,11 +157,15 @@ class TestAssembleDesignDoc:
         ]
         assert positions == sorted(positions)
 
-    def test_ddl_and_sql_verbatim_in_sql_fences(self):
+    def test_ddl_and_sql_by_reference_not_embedded(self):
+        """DDL/SQL 不再内嵌全文（run10b 实录 Design.md 15K 重复 Phase3/Phase4
+        交付物全文）——章节头保留，正文改引用，血缘图 mermaid 仍逐字。"""
         state = _make_state()
         doc = _assemble(state)
-        assert "```sql\nCREATE TABLE zz_ddl_marker (id bigint)\n```" in doc
-        assert "```sql\nSELECT 'zz_sql_marker'\n```" in doc
+        assert "Phase3-表结构.sql" in doc
+        assert f"Phase4-{state['metadata']['requirement_name']}.sql" in doc
+        assert "CREATE TABLE zz_ddl_marker" not in doc, "DDL 全文不得重复内嵌"
+        assert "zz_sql_marker" not in doc, "SQL 全文不得重复内嵌"
 
     def test_mermaid_verbatim_in_mermaid_fence(self):
         doc = _assemble(_make_state())
@@ -273,8 +277,8 @@ class TestNodeReportDesignSplit:
         assert "取数逻辑" in prompts[0]
         assert "DQC SQL" in prompts[0]
 
-    def test_design_md_contains_insights_and_verbatim_artifacts(self):
-        """洞察来自 LLM，DDL/SQL/血缘逐字来自 state——保真度按构造成立。"""
+    def test_design_md_contains_insights_and_references(self):
+        """洞察来自 LLM，血缘逐字来自 state；DDL/SQL 改引用（去重）。"""
         state = _make_state()
         saved: dict[str, str] = {}
 
@@ -285,8 +289,8 @@ class TestNodeReportDesignSplit:
 
         doc = saved["Phase6-Design.md"]
         assert "统计每日各城市订单量" in doc
-        assert "CREATE TABLE zz_ddl_marker (id bigint)" in doc
-        assert "SELECT 'zz_sql_marker'" in doc
+        assert "Phase3-表结构.sql" in doc
+        assert "Phase4-split_test.sql" in doc
         assert "ZZ_MERMAID --> T" in doc
 
     def test_missing_background_triggers_one_targeted_regen(self):

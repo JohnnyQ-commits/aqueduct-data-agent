@@ -454,9 +454,10 @@ def _assemble_design_doc(
 ) -> str:
     """本地拼装 Phase6-Design.md（PERF-4：零 LLM、零转写失真）。
 
-    6 章头永远在场：设计方案/表结构/核心 SQL/血缘图逐字取自管道产物，
-    需求背景/待确认问题清单来自 LLM 洞察（空值兜底注记——章节头由
-    拼装兜底永不下线，保结构契约确定性通过）。
+    6 章头永远在场：设计方案/血缘图逐字取自管道产物，需求背景/待确认
+    问题清单来自 LLM 洞察（空值兜底注记——章节头由拼装兜底永不下线，
+    保结构契约确定性通过）。DDL/SQL 不内嵌全文（run10b 实录 Design.md
+    15K 与 Phase3/Phase4 交付物全文重复）——正文改引用交付物文件。
     """
     scheme = _strip_leading_matching_header(_strip_leading_h1(design_scheme.strip()), "设计方案")
 
@@ -475,13 +476,15 @@ def _assemble_design_doc(
         "",
     ]
     if ddl_content.strip():
-        parts += ["```sql", ddl_content.rstrip(), "```"]
+        ddl_lines = ddl_content.count("\n") + 1
+        parts.append(f"DDL 已生成（{ddl_lines} 行），全文见 `Phase3-表结构.sql`。")
     else:
         parts.append("（DDL 未生成）")
 
     parts += ["", "## 核心 SQL", ""]
     if sql_content.strip():
-        parts += ["```sql", sql_content.rstrip(), "```"]
+        sql_lines = sql_content.count("\n") + 1
+        parts.append(f"ETL SQL 已生成（{sql_lines} 行），全文见 `Phase4-{requirement_name}.sql`。")
     else:
         parts.append("（核心 SQL 未生成）")
 
