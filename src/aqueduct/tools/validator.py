@@ -64,6 +64,96 @@ _RE_UNSUPPORTED_FUNC = re.compile(r"\b(" + "|".join(_UNSUPPORTED_FUNCS) + r")\s*
 _DIV_DENOM_SAFE = {"nvl", "coalesce", "if", "case", "count"}
 _RE_LINE_COMMENT = re.compile(r"--.*$")
 
+# JOIN 列歧义检查（run 11 实录）：外层 SELECT 裸列在 JOIN 的 ≥2 个派生表
+# 都输出 → 试跑必报 SemanticException「Column X Found in more than One
+# Tables/Subqueries」，修复循环 2 轮修不掉加别名前缀的机械修改。
+_RE_IDENT = re.compile(r"\b([a-zA-Z_]\w*)\b")
+_RE_AS_ALIAS_TAIL = re.compile(r"\bas\s+\w+\s*$", re.IGNORECASE)
+_RE_ALIAS_AFTER_PAREN = re.compile(r"\s*([a-zA-Z_]\w*)")
+_RE_FROM_KEYWORD = re.compile(r"\bfrom\b", re.IGNORECASE)
+_AMB_SKIP_WORDS = frozenset(
+    {
+        "select",
+        "from",
+        "where",
+        "group",
+        "by",
+        "having",
+        "order",
+        "limit",
+        "insert",
+        "overwrite",
+        "table",
+        "partition",
+        "join",
+        "on",
+        "union",
+        "all",
+        "case",
+        "when",
+        "then",
+        "else",
+        "end",
+        "and",
+        "or",
+        "not",
+        "null",
+        "is",
+        "in",
+        "as",
+        "between",
+        "like",
+        "exists",
+        "distinct",
+        "cast",
+        "string",
+        "bigint",
+        "int",
+        "double",
+        "decimal",
+        "boolean",
+        "true",
+        "false",
+        "asc",
+        "desc",
+        "outer",
+        "inner",
+        "left",
+        "right",
+        "full",
+        "cross",
+        "count",
+        "sum",
+        "avg",
+        "min",
+        "max",
+        "coalesce",
+        "nvl",
+        "if",
+        "round",
+        "concat",
+        "substr",
+        "trim",
+        "lower",
+        "upper",
+        "length",
+        "date_add",
+        "datediff",
+        "to_date",
+        "from_unixtime",
+        "unix_timestamp",
+        "current_date",
+        "current_timestamp",
+        "abs",
+        "floor",
+        "ceil",
+        "mod",
+        "greatest",
+        "least",
+        "div",
+    }
+)
+
 
 # 检查项注册表：(显示名, 方法名)——run() 按序执行并汇总逐项结果。
 # 校验报告的「检查项结果」表格由此渲染（2026-10-22 格式对齐 skill 深度：
@@ -74,6 +164,7 @@ _CHECK_REGISTRY: tuple[tuple[str, str], ...] = (
     ("关键字小写", "check_keyword_case"),
     ("除法判零保护", "check_division"),
     ("JOIN 关联条件", "check_join_without_on"),
+    ("JOIN 列歧义", "check_join_column_ambiguity"),
     ("SUM 空值处理", "check_nvl"),
     ("分号结尾", "check_strict"),
     ("CTE 禁止", "check_cte"),
@@ -461,6 +552,135 @@ class Validator:
                 f"或年份窗口 {field} >= '当年年初' AND {field} <= '${{bizdate}}'（剪枝后分区数可控）",
                 line_num,
             )
+
+    def check_join_column_ambiguity(self) -> None:
+        """检查 14: JOIN 后外层 SELECT 未限定来源别名（run 11 实录，ERROR）。
+
+        只做派生表能静态判断的形态：FROM 区内前导词为 from/join 的顶层
+        括号组（`) 别名`），收集各派生表输出列名；外层 SELECT 列表裸标识符
+        出现在 ≥2 个派生表输出中 → 报错并给出两个冲突别名（构造性锚点）。
+        基表列名不可静态得知，不检查（试跑兜底）。
+        """
+        text = re.sub(r"'[^'\n]*'", lambda m: "'" + " " * (len(m.group(0)) - 2) + "'", self.content)
+        text = re.sub(r"--[^\n]*", lambda m: " " * len(m.group(0)), text)
+
+        stmt_starts = [0] + [m.end() for m in re.finditer(r";", text)]
+        for stmt_start in stmt_starts:
+            stmt_end = len(text)
+            for m in re.finditer(r";", text[stmt_start:]):
+                stmt_end = stmt_start + m.start()
+                break
+            self._check_ambiguity_in_statement(text, stmt_start, stmt_end)
+
+    def _check_ambiguity_in_statement(self, text: str, start: int, end: int) -> None:
+        """对单条语句做列歧义判定（text 已脱敏字符串与注释，位置与原文一致）。"""
+        seg = text[start:end]
+
+        from_pos = self._find_depth0(seg, _RE_FROM_KEYWORD)
+        if from_pos < 0:
+            return
+        sel_m = None
+        for m in re.finditer(r"\bselect\b", seg[:from_pos], re.IGNORECASE):
+            if self._depth_at(seg, m.start()) == 0:
+                sel_m = m  # 取 from 前最后一个深度 0 的 select
+        if sel_m is None:
+            return
+
+        # 派生表收集：FROM 区内前导词为 from/join 的顶层括号组
+        groups: list[tuple[str, set[str]]] = []
+        for o, c in self._top_level_paren_spans(seg, from_pos):
+            prefix = re.findall(r"([a-zA-Z_]+)\s*$", seg[max(0, o - 12) : o].lower())
+            if not prefix or prefix[0] not in ("from", "join"):
+                continue
+            alias_m = _RE_ALIAS_AFTER_PAREN.match(seg[c + 1 :])
+            if not alias_m:
+                continue
+            cols = self._derived_output_cols(seg[o + 1 : c])
+            if cols:
+                groups.append((alias_m.group(1).lower(), cols))
+        if len(groups) < 2:
+            return
+
+        # 外层 SELECT 列表逐项（顶层逗号切分）取裸标识符
+        sel_list = seg[sel_m.end() : from_pos]
+        for item_m in re.finditer(r"[^,]+", sel_list):
+            if self._depth_at(sel_list, item_m.start()) != 0:
+                continue
+            item_text = item_m.group(0)
+            leading = len(item_text) - len(item_text.lstrip())
+            item = _RE_AS_ALIAS_TAIL.sub("", item_text)
+            item_pos = start + sel_m.end() + item_m.start() + leading
+            for ident_m in _RE_IDENT.finditer(item):
+                name = ident_m.group(1)
+                lo = name.lower()
+                if lo in _AMB_SKIP_WORDS:
+                    continue
+                before = item[: ident_m.start()].rstrip()
+                after_idx = ident_m.end()
+                after = item[after_idx : after_idx + 1]
+                if before.endswith(".") or after == "." or after == "(":
+                    continue  # 别名限定 / 别名本体 / 函数名
+                sources = [alias for alias, cols in groups if lo in cols]
+                if len(sources) < 2:
+                    continue
+                line_num = self.content.count("\n", 0, item_pos) + 1
+                self._log(
+                    "ERROR",
+                    f"外层 SELECT 引用列 {name} 未限定来源别名，且该列在 JOIN 的"
+                    f" {len(sources)} 个子查询（{'、'.join(sources)}）中都输出——试跑必报"
+                    f" SemanticException「Column {name} Found in more than One Tables/"
+                    f"Subqueries」。改为 {'.'.join([sources[0], name])}（外层逐列限定别名）",
+                    line_num,
+                )
+
+    @staticmethod
+    def _find_depth0(s: str, pattern: re.Pattern[str], start: int = 0) -> int:
+        """返回第一个处于括号深度 0 的 pattern 匹配位置；无则 -1。"""
+        for m in pattern.finditer(s, start):
+            if s.count("(", 0, m.start()) == s.count(")", 0, m.start()):
+                return m.start()
+        return -1
+
+    @staticmethod
+    def _depth_at(s: str, pos: int) -> int:
+        return s.count("(", 0, pos) - s.count(")", 0, pos)
+
+    @staticmethod
+    def _top_level_paren_spans(s: str, from_pos: int) -> list[tuple[int, int]]:
+        """FROM 区（from_pos 起）内顶层括号对 [(open, close), ...]。"""
+        spans: list[tuple[int, int]] = []
+        stack: list[int] = []
+        for i in range(from_pos, len(s)):
+            ch = s[i]
+            if ch == "(":
+                stack.append(i)
+            elif ch == ")" and stack:
+                o = stack.pop()
+                if not stack:
+                    spans.append((o, i))
+        return spans
+
+    def _derived_output_cols(self, inner: str) -> set[str]:
+        """派生表（内层括号文本）的输出列名集合（as 别名 / 裸列名）。"""
+        m = re.search(r"\bselect\b", inner, re.IGNORECASE)
+        if not m:
+            return set()
+        frm = self._find_depth0(inner, _RE_FROM_KEYWORD, m.end())
+        if frm < 0:
+            return set()
+        cols: set[str] = set()
+        for item_m in re.finditer(r"[^,]+", inner[m.end() : frm]):
+            if self._depth_at(inner[m.end() :], item_m.start()) != 0:
+                continue
+            item = item_m.group(0).strip()
+            alias = re.search(r"\bas\s+([a-zA-Z_]\w*)\s*$", item, re.IGNORECASE)
+            if alias:
+                cols.add(alias.group(1).lower())
+                continue
+            simple = re.fullmatch(r"([a-zA-Z_]\w*)", item)
+            if simple and simple.group(1).lower() not in _AMB_SKIP_WORDS:
+                cols.add(simple.group(1).lower())
+        return cols
 
     def run(self) -> dict[str, Any]:
         """执行全部校验，返回结构化报告。

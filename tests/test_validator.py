@@ -1041,7 +1041,7 @@ class TestChecksSummary:
         try:
             result = Validator(path).run()
             checks = result["checks"]
-            assert len(checks) == 13
+            assert len(checks) == 14
             assert all(c["error"] == 0 and c["warn"] == 0 and c["info"] == 0 for c in checks), (
                 "干净 SQL 全部检查项应零问题"
             )
@@ -1073,5 +1073,115 @@ class TestChecksSummary:
             dialect = [i for i in result["issues"] if i.get("check") == "平台方言函数"]
             assert dialect, "nullif 应命中方言检查并带标签"
             assert any("nullif" in i["message"] for i in dialect)
+        finally:
+            path.unlink()
+
+
+class TestJoinColumnAmbiguity:
+    """检查 14: JOIN 后外层 SELECT 未限定来源别名（run11 实录，ERROR）。
+
+    外层 select 裸列在 JOIN 的 ≥2 个派生表中都输出 → 试跑必报
+    SemanticException「Column X Found in more than One Tables/Subqueries」，
+    修复循环 2 轮修不掉一个加别名前缀的机械修改——Phase 4 静态期确定性拦。
+    """
+
+    AMBIG_SQL = """insert overwrite table dm.t partition (inc_day = '${bizdate}')
+select
+    dept_code,
+    pickup_cnt,
+    pickup_emp_cnt
+from (
+    select
+        dept_code,
+        count(distinct waybill_no) as pickup_cnt
+    from dm.dwd_pickup_di
+    where inc_day = '${bizdate}'
+    group by dept_code
+) p1
+left join (
+    select
+        dept_code,
+        count(distinct emp_code) as pickup_emp_cnt
+    from dm.dwd_pickup_di
+    where inc_day = '${bizdate}'
+    group by dept_code
+) p2
+    on p1.dept_code = p2.dept_code
+;
+"""
+
+    def _issues(self, sql: str) -> list[dict]:
+        path = _write_sql(sql)
+        try:
+            v = Validator(path)
+            v.run()
+            return [r for r in v.results if r.get("check") == "JOIN 列歧义"]
+        finally:
+            path.unlink()
+
+    def test_ambiguous_bare_column_flagged(self):
+        issues = self._issues(self.AMBIG_SQL)
+        assert len(issues) == 1
+        assert issues[0]["level"] == "ERROR"
+        assert "dept_code" in issues[0]["message"]
+        assert "p1" in issues[0]["message"] and "p2" in issues[0]["message"], (
+            "消息应给出两个冲突来源别名"
+        )
+        assert issues[0]["line"] == 3, "锚定在外层 select 的 dept_code 行"
+
+    def test_qualified_column_not_flagged(self):
+        sql = self.AMBIG_SQL.replace("    dept_code,", "    p1.dept_code,", 1)
+        assert self._issues(sql) == []
+
+    def test_single_branch_column_not_flagged(self):
+        """裸列只在 1 个派生表输出时 Hive 可唯一解析，不得误报。"""
+        sql = self.AMBIG_SQL.replace(
+            "    dept_code,\n    pickup_cnt,", "    pickup_cnt,", 1
+        ).replace(
+            "count(distinct waybill_no) as pickup_cnt",
+            "dept_code, count(distinct waybill_no) as pickup_cnt",
+        )
+        assert self._issues(sql) == []
+
+    def test_no_join_not_flagged(self):
+        sql = """insert overwrite table dm.t partition (inc_day = '${bizdate}')
+select
+    dept_code,
+    pickup_cnt
+from (
+    select dept_code, count(distinct waybill_no) as pickup_cnt
+    from dm.dwd_pickup_di
+    where inc_day = '${bizdate}'
+    group by dept_code
+) p1
+;
+"""
+        assert self._issues(sql) == []
+
+    def test_coalesce_qualified_outer_not_flagged(self):
+        """外层用 别名.列（run11 Step3 形态）合法。"""
+        sql = """insert overwrite table dm.t partition (inc_day = '${bizdate}')
+select
+    coalesce(p1.dept_code, p2.dept_code) as dept_code,
+    p1.pickup_cnt,
+    p2.pickup_emp_cnt
+from (
+    select dept_code, count(1) as pickup_cnt
+    from dm.dwd_pickup_di where inc_day = '${bizdate}' group by dept_code
+) p1
+left join (
+    select dept_code, count(distinct emp_code) as pickup_emp_cnt
+    from dm.dwd_pickup_di where inc_day = '${bizdate}' group by dept_code
+) p2
+    on p1.dept_code = p2.dept_code
+;
+"""
+        assert self._issues(sql) == []
+
+    def test_registry_includes_check(self):
+        path = _write_sql(self.AMBIG_SQL)
+        try:
+            checks = Validator(path).run()["checks"]
+            assert any(c["check"] == "JOIN 列歧义" and c["error"] == 1 for c in checks)
         finally:
             path.unlink()
