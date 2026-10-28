@@ -48,6 +48,10 @@ embeddings = [
 ui = [
     "gradio>=4.0",
 ]
+webui = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
 
 [project.scripts]
 aqueduct = "aqueduct.cli.main:main"
