@@ -55,7 +55,12 @@ _RE_DROP_TABLE_DB = re.compile(r"\bdrop\s+table\s+if\s+exists\s+(\w+)\.", re.IGN
 # Invalid function nullif，2 轮修复未绕出 → halt。此错误必须在 Phase 4
 # 静态校验确定性拦住并给出替代写法，不能依赖试跑炸出来。
 # 替代写法：nullif(x, 0) → case when x = 0 then null else y end / case when x is null ...
-_UNSUPPORTED_FUNCS: dict[str, str] = {"nullif": "case when {denom} = 0 then null else ... end"}
+# count_if（run12R 实录 2026-10-27）：DQC 波动监控用例 SemanticException
+# Invalid function count_if（presto/spark 支持，生成产物原生方言 hive 不支持）
+_UNSUPPORTED_FUNCS: dict[str, str] = {
+    "nullif": "case when {denom} = 0 then null else ... end",
+    "count_if": "sum(case when <条件> then 1 else 0 end)",
+}
 _RE_UNSUPPORTED_FUNC = re.compile(r"\b(" + "|".join(_UNSUPPORTED_FUNCS) + r")\s*\(", re.IGNORECASE)
 
 # 除法分母白名单：这些函数做分母时语义上已非零/有保护
@@ -71,6 +76,11 @@ _RE_IDENT = re.compile(r"\b([a-zA-Z_]\w*)\b")
 _RE_AS_ALIAS_TAIL = re.compile(r"\bas\s+\w+\s*$", re.IGNORECASE)
 _RE_ALIAS_AFTER_PAREN = re.compile(r"\s*([a-zA-Z_]\w*)")
 _RE_FROM_KEYWORD = re.compile(r"\bfrom\b", re.IGNORECASE)
+# SELECT 列表标量子查询（run12R 实录 2026-10-27）：外层 SELECT 输出列表中的
+# (select ...) 平台 Hive 直接 ParseException「cannot recognize input near
+# '(' 'select' ... in expression specification」——hive 不支持输出列表表达式
+# 中的标量子查询；FROM 派生表 / where in / exists 里的子查询合法。
+_RE_PAREN_SELECT = re.compile(r"\(\s*select\b", re.IGNORECASE)
 _AMB_SKIP_WORDS = frozenset(
     {
         "select",
@@ -173,6 +183,7 @@ _CHECK_REGISTRY: tuple[tuple[str, str], ...] = (
     ("临时表库名前缀", "check_tmp_database"),
     ("平台方言函数", "check_unsupported_functions"),
     ("分区谓词上下界", "check_partition_bound"),
+    ("SELECT 列表标量子查询", "check_scalar_subquery"),
 )
 
 
@@ -508,6 +519,65 @@ class Validator:
                     f"替代写法：{hint}（§方言限制）",
                     i,
                 )
+
+    def check_scalar_subquery(self) -> None:
+        """检查 15: SELECT 列表标量子查询（run12R 实录，ERROR）。
+
+        run12R DQC 波动监控 4 例：环比用例在外层 SELECT 列表写
+        `(select cnt from 昨日分区 ...)`，平台 Hive ParseException
+        「cannot recognize input near '(' 'select' ... in expression
+        specification」。只检查最外层 SELECT→FROM 区间——该区间内任何
+        (select 都是输出表达式中的标量子查询，hive 一律不支持；
+        FROM 派生表 / where in / exists / CTE 的子查询合法不检查。
+        """
+        text = re.sub(r"'[^'\n]*'", lambda m: "'" + " " * (len(m.group(0)) - 2) + "'", self.content)
+        text = re.sub(r"--[^\n]*", lambda m: " " * len(m.group(0)), text)
+
+        stmt_starts = [0] + [m.end() for m in re.finditer(r";", text)]
+        for stmt_start in stmt_starts:
+            stmt_end = len(text)
+            for m in re.finditer(r";", text[stmt_start:]):
+                stmt_end = stmt_start + m.start()
+                break
+            self._check_scalar_in_statement(text, stmt_start, stmt_end)
+
+    def _check_scalar_in_statement(self, text: str, start: int, end: int) -> None:
+        """对单条语句做标量子查询判定（text 已脱敏字符串与注释，位置与原文一致）。"""
+        seg = text[start:end]
+
+        from_pos = self._find_depth0(seg, _RE_FROM_KEYWORD)
+        if from_pos < 0:
+            # 无 FROM 的纯标量 select（run12R 波动监控实录形态
+            # `select (select count(*) ...) as today, ...`）：整条语句即输出列表
+            sel_m = None
+            for m in re.finditer(r"\bselect\b", seg, re.IGNORECASE):
+                if self._depth_at(seg, m.start()) == 0:
+                    sel_m = m
+                    break
+            if sel_m is None:
+                return
+            region_end = len(seg)
+        else:
+            sel_m = None
+            for m in re.finditer(r"\bselect\b", seg[:from_pos], re.IGNORECASE):
+                if self._depth_at(seg, m.start()) == 0:
+                    sel_m = m  # 取 from 前最后一个深度 0 的 select
+            if sel_m is None:
+                return
+            region_end = from_pos
+
+        # SELECT 输出列表区间内任何 (select 都是标量子查询
+        for m in _RE_PAREN_SELECT.finditer(seg, sel_m.end(), region_end):
+            line = text.count("\n", 0, start + m.start()) + 1
+            self._log(
+                "ERROR",
+                "SELECT 输出列表含标量子查询 (select ...)——平台 Hive 不支持"
+                "（试跑必报 ParseException in expression specification），"
+                "替代写法：子查询聚合下沉为 LEFT JOIN 派生表（如环比对比："
+                "left join (select 键, count(1) as prev_cnt from ... "
+                "where inc_day = 昨日 group by 键) y on 主表.键 = y.键）（§方言限制）",
+                line,
+            )
 
     def check_partition_bound(self) -> None:
         """检查 12: 分区谓词上界必须带下界（run 6 实录，ERROR）。

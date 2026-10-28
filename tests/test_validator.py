@@ -946,6 +946,20 @@ class TestCheckUnsupportedFunctions:
         v.check_unsupported_functions()
         assert v.results == []
 
+    def test_count_if_flagged_with_replacement_hint(self):
+        """run12R 实录（2026-10-27）：DQC 波动监控用 count_if，平台 Hive
+        SemanticException [Error 10011]: Invalid function count_if。"""
+        v = Validator("")
+        v.lines = [
+            "select sum(count_if(san_flag = 1)) as san_cnt",
+            "from dm.t;",
+        ]
+        v.check_unsupported_functions()
+        errs = [r for r in v.results if r["level"] == "ERROR"]
+        assert len(errs) == 1
+        assert "count_if" in errs[0]["message"]
+        assert "case when" in errs[0]["message"].lower(), "必须给出替代写法"
+
     def test_nullif_no_longer_counts_as_safe_denominator(self):
         """nullif 从除法安全分母白名单移除——平台不支持，不能再视为已保护。"""
         v = Validator("")
@@ -1041,7 +1055,7 @@ class TestChecksSummary:
         try:
             result = Validator(path).run()
             checks = result["checks"]
-            assert len(checks) == 14
+            assert len(checks) == 15
             assert all(c["error"] == 0 and c["warn"] == 0 and c["info"] == 0 for c in checks), (
                 "干净 SQL 全部检查项应零问题"
             )
@@ -1183,5 +1197,114 @@ left join (
         try:
             checks = Validator(path).run()["checks"]
             assert any(c["check"] == "JOIN 列歧义" and c["error"] == 1 for c in checks)
+        finally:
+            path.unlink()
+
+
+class TestScalarSubquery:
+    """检查 15: SELECT 列表标量子查询（run12R 实录，ERROR）。
+
+    run12R DQC 波动监控 4 例（2026-10-27）：环比用例在外层 SELECT 列表写
+    `(select cnt from 昨日分区 ...)`，平台 Hive 直接 ParseException
+    「cannot recognize input near '(' 'select' 'count' in expression
+    specification」——hive 不支持输出列表表达式中的标量子查询。FROM 派生
+    表 / where in / exists 里的子查询合法不检查；替代写法：昨日聚合下沉
+    为 LEFT JOIN 派生表。
+    """
+
+    SCALAR_SQL = (
+        "insert overwrite table dm.t partition (inc_day = '${bizdate}')\n"
+        "select\n"
+        "    cur.dept_code,\n"
+        "    cur.cnt,\n"
+        "    (select y.cnt from dm.y y where y.dept_code = cur.dept_code) as prev_cnt\n"
+        "from dm.cur cur\n"
+        "where cur.inc_day = '${bizdate}';\n"
+    )
+
+    def _issues(self, content: str) -> list[dict]:
+        v = Validator("", content=content)
+        v.run()
+        return [r for r in v.results if "标量子查询" in r["message"]]
+
+    def test_select_list_scalar_subquery_flagged(self):
+        issues = self._issues(self.SCALAR_SQL)
+        assert issues, "SELECT 列表标量子查询应被拦截"
+        assert issues[0]["level"] == "ERROR"
+        assert "left join" in issues[0]["message"].lower(), "必须给出 LEFT JOIN 替代写法"
+        assert issues[0]["line"] == 5, "行号应指向 (select 所在行"
+
+    def test_no_from_pure_scalar_select_flagged(self):
+        """run12R 原形：无 FROM 的纯标量子查询 select（波动监控环比），hive 同样炸。"""
+        sql = (
+            "select\n"
+            "    (select count(*) from dm.t where inc_day = '${bizdate}') as today_cnt,\n"
+            "    (select count(*) from dm.t where inc_day = date_sub('${bizdate}', 1)) as yesterday_cnt;\n"
+        )
+        issues = self._issues(sql)
+        assert len(issues) == 2, "无 FROM 纯标量子查询两个输出项都应拦截"
+        assert issues[0]["level"] == "ERROR"
+        assert issues[0]["line"] == 2
+
+    def test_from_derived_table_ok(self):
+        sql = (
+            "select p.dept_code, p.cnt\n"
+            "from (\n"
+            "    select dept_code, count(1) as cnt from dm.t\n"
+            "    where inc_day = '${bizdate}' group by dept_code\n"
+            ") p;\n"
+        )
+        assert self._issues(sql) == [], "FROM 派生表合法"
+
+    def test_where_in_subquery_ok(self):
+        sql = (
+            "select dept_code from dim.dept\n"
+            "where inc_day = '${bizdate}'\n"
+            "  and area_code in (select area_code from dim.area where lvl = 1);\n"
+        )
+        assert self._issues(sql) == [], "where in 子查询合法"
+
+    def test_where_exists_subquery_ok(self):
+        sql = (
+            "select dept_code from dim.dept d\n"
+            "where inc_day = '${bizdate}'\n"
+            "  and exists (select 1 from dim.area a where a.dept_code = d.dept_code);\n"
+        )
+        assert self._issues(sql) == [], "exists 子查询合法"
+
+    def test_cte_not_flagged(self):
+        sql = (
+            "with base as (\n"
+            "    select dept_code, count(1) as cnt from dm.t\n"
+            "    where inc_day = '${bizdate}' group by dept_code\n"
+            ")\n"
+            "select dept_code, cnt from base;\n"
+        )
+        assert self._issues(sql) == [], "CTE 的 as (select 合法"
+
+    def test_join_derived_table_ok(self):
+        """run12R 修复版环比形态：昨日聚合下沉为 LEFT JOIN 派生表，零误报。"""
+        sql = (
+            "select cur.dept_code, cur.cnt, y.cnt as prev_cnt\n"
+            "from (\n"
+            "    select dept_code, count(1) as cnt from dm.t\n"
+            "    where inc_day = '${bizdate}' group by dept_code\n"
+            ") cur\n"
+            "left join (\n"
+            "    select dept_code, count(1) as cnt from dm.t\n"
+            "    where inc_day = date_add('${bizdate}', -1) group by dept_code\n"
+            ") y on cur.dept_code = y.dept_code;\n"
+        )
+        assert self._issues(sql) == []
+
+    def test_commented_subquery_ignored(self):
+        sql = "-- 参考: (select cnt from y) 昨日对比\nselect dept_code from dm.t;\n"
+        assert self._issues(sql) == []
+
+    def test_registry_includes_check(self):
+        path = _write_sql(self.SCALAR_SQL)
+        try:
+            checks = Validator(path).run()["checks"]
+            assert any(c["check"] == "SELECT 列表标量子查询" and c["error"] == 1 for c in checks)
         finally:
             path.unlink()
