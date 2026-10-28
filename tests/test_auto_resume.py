@@ -19,7 +19,7 @@ import json
 import pytest
 
 from src.aqueduct.config.settings import get_settings
-from src.aqueduct.core import Aqueduct
+from src.aqueduct.core import _CHECKPOINT_PRODUCT_KEYS, Aqueduct
 from src.aqueduct.exceptions import WorkflowHaltError
 from src.aqueduct.utils.change_analyzer import MANIFEST_FILENAME
 
@@ -83,7 +83,12 @@ class TestAutoResume:
                 executed.append(name)
                 counts[name] = counts.get(name, 0) + 1
                 if counts[name] <= behavior["degrade_n"].get(name, 0):
+                    # 降级现场即无产物（真实现场：超时降级不产出）——产物判据下冻结前缀
                     state.setdefault("errors", []).append(f"{name}: 网关超时降级")
+                else:
+                    key = _CHECKPOINT_PRODUCT_KEYS.get(name)
+                    if key:
+                        state[key] = f"{name} 产物"
                 if behavior["halt"].get(name):
                     raise WorkflowHaltError(f"{name} 失败")
                 return state

@@ -14,7 +14,12 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock
 
-from src.aqueduct.core import Aqueduct, _completed_prefix_len, _run_pipeline
+from src.aqueduct.core import (
+    _CHECKPOINT_PRODUCT_KEYS,
+    Aqueduct,
+    _completed_prefix_len,
+    _run_pipeline,
+)
 from src.aqueduct.exceptions import WorkflowHaltError
 from src.aqueduct.utils.change_analyzer import MANIFEST_FILENAME, ChangeAnalyzer
 
@@ -312,6 +317,7 @@ class TestPipelineCheckpointHook:
             if not s.get("_review_first_pass_done"):
                 s["_review_first_pass_done"] = True
                 s["_needs_fix_loop"] = True
+            s["review_result"] = "复审通过"
             return s
 
         def fake_fix_loop(s):
@@ -373,9 +379,9 @@ class TestDegradedPhaseFreeze:
     （errors+1、sql_content 缺失、管道继续跑完），仍被标记 completed——
     对该失败运行 --resume 是 no-op，跳过失败部分直接"续跑"下游，
     与断点续跑"只重跑失败部分"的动机相悖。
-    判定用"上次干净 checkpoint 时的 errors 基线"而非单次 pass 增量：
-    修复循环回跳重审时，降级 errors 产生在上一 pass 的 _run_fix_loop 里，
-    单 pass 增量会漏判（复核后干净 ≠ 全程干净）。
+    判据（run12 实录 2026-10-27 起）：产物在场——降级现场即超时无产出，
+    本测试的降级节点均不设产物键，等价复现 fixbatch 现场；
+    良性降级但产物在场的反例见 TestProductPresenceCheckpoint。
     """
 
     @staticmethod
@@ -389,7 +395,7 @@ class TestDegradedPhaseFreeze:
         }
 
     def test_degraded_phase_not_checkpointed(self):
-        """本 Phase 新增 errors → 不记入前缀；其后干净 Phase 也不记（前缀完整性）。"""
+        """本 Phase 降级无产物 → 不记入前缀；其后 Phase 也不记（前缀完整性）。"""
         state = self._make_state()
 
         def degraded(s):
@@ -409,7 +415,7 @@ class TestDegradedPhaseFreeze:
         assert calls == ["a"]
 
     def test_fix_loop_degradation_freezes_review_checkpoint(self, monkeypatch):
-        """修复循环降级（sql_fix 失败记 errors 保留原 SQL）后，复审干净也不 checkpoint。"""
+        """修复循环降级（sql_fix 失败记 errors、review 不产产物）后复审也不 checkpoint。"""
         state = self._make_state()
 
         def review_node(s):
@@ -438,8 +444,8 @@ class TestDegradedPhaseFreeze:
         assert result.success is False
         assert calls == ["a"]
 
-    def test_preexisting_errors_do_not_freeze_clean_phases(self):
-        """resume 恢复的历史 errors 不误冻结——基线取管道启动时的 errors 长度。"""
+    def test_preexisting_errors_do_not_block_clean_phases(self):
+        """resume 恢复的历史 errors 不影响 checkpoint——产物在场即记入前缀。"""
         state = self._make_state()
         state["errors"] = ["design: 历史降级"]
         phases = self._make_phases_stub("a", "b")
@@ -478,8 +484,14 @@ class TestDevResume:
             def _node(state):
                 executed.append(name)
                 state[f"{name}_done"] = True
-                if name == "design" and behavior["design_error"]:
+                degraded = name == "design" and behavior["design_error"]
+                if degraded:
+                    # 降级现场即无产物（真实现场：超时降级不产出）——产物判据下冻结前缀
                     state.setdefault("errors", []).append("design: 降级警告，继续")
+                else:
+                    key = _CHECKPOINT_PRODUCT_KEYS.get(name)
+                    if key:
+                        state[key] = f"{name} 产物"
                 if name == behavior["halt_at"]:
                     raise WorkflowHaltError(f"{name} 失败")
                 return state
@@ -643,3 +655,89 @@ class TestCliResumeFlag:
         assert rc == 0
         assert calls["requirement"] == str(req_file)
         assert calls["resume"] is True
+
+
+class TestProductPresenceCheckpoint:
+    """checkpoint 判据改「产物在场」而非「errors 零增长」（run12 实录 2026-10-27）。
+
+    旧基线冻结：任一 Phase 完成时 errors 超启动基线 → 永久冻结——run12
+    Phase1 良性降级（勘误注记类 errors）即冻结全程，checkpoint 从未落盘，
+    --resume 永远失效。新规则：前缀内每个已知 Phase 的产物 state 键在场
+    即可 checkpoint——降级但产物完整 = 可续跑；产物真缺失（fixbatch 实录
+    sql_gen 超时 → sql_content 缺失）= 冻结在本 Phase 及其后。
+    """
+
+    @staticmethod
+    def _make_state(name: str = "test_req") -> dict:
+        return {
+            "requirement": "test requirement",
+            "mode": "dev",
+            "metadata": {"requirement_name": name},
+            "errors": [],
+            "artifacts": [],
+        }
+
+    def test_benign_degradation_with_product_checkpoints(self):
+        """run12 场景：Phase1 良性降级（errors+1）但 requirement_summary 在场 → 照常 checkpoint。"""
+        state = self._make_state()
+
+        def benign_degraded(s):
+            s.setdefault("errors", []).append("requirement: 历史检索降级，不影响摘要")
+            s["requirement_summary"] = "# 摘要"
+            return s
+
+        def design_node(s):
+            s["design_scheme"] = "设计方案"
+            return s
+
+        calls: list[str] = []
+        phases: list[tuple[str, object]] = [
+            ("requirement", benign_degraded),
+            ("design", design_node),
+        ]
+
+        _run_pipeline(state, phases, on_phase_complete=lambda n, s: calls.append(n))
+
+        assert calls == ["requirement", "design"], "产物在场即 checkpoint，良性 errors 不冻结"
+
+    def test_missing_product_blocks_prefix(self):
+        """fixbatch 场景保持拦截：sql 降级无产物 → 本 Phase 及其后不 checkpoint。"""
+        state = self._make_state()
+
+        def degraded_no_product(s):
+            s.setdefault("errors", []).append("sql: LLM 调用超时")
+            return s
+
+        calls: list[str] = []
+        phases: list[tuple[str, object]] = [
+            ("a", MagicMock(side_effect=lambda s: s)),
+            ("sql", degraded_no_product),
+            ("c", MagicMock(side_effect=lambda s: s)),
+        ]
+
+        _run_pipeline(state, phases, on_phase_complete=lambda n, s: calls.append(n))
+
+        assert calls == ["a"], "产物缺失 → 冻结在本 Phase 及其后（前缀完整性）"
+
+    def test_degraded_sql_with_product_still_checkpoints(self):
+        """sql 修复循环降级保留原 SQL（产物在场）→ checkpoint，resume 不重跑 sql。"""
+        state = self._make_state()
+
+        def degraded_with_product(s):
+            s.setdefault("errors", []).append("sql_fix: 空响应重试耗尽，保留原 SQL")
+            s["sql_content"] = "select 1"
+            return s
+
+        def review_node(s):
+            s["review_result"] = "ok"
+            return s
+
+        calls: list[str] = []
+        phases: list[tuple[str, object]] = [
+            ("sql", degraded_with_product),
+            ("review", review_node),
+        ]
+
+        _run_pipeline(state, phases, on_phase_complete=lambda n, s: calls.append(n))
+
+        assert calls == ["sql", "review"], "保留的原 SQL 是有效产物，降级不阻断续跑"

@@ -52,6 +52,17 @@ _DEV_PHASES: list[tuple[str, Any]] = [
     ("report", node_report),
 ]
 
+# checkpoint 产物判据：phase → 必须在场的 state 产物键（report 为末 Phase
+# 无需续跑判据；dqc_result 实为 DQC SQL 文本，见 dqc.py）
+_CHECKPOINT_PRODUCT_KEYS: dict[str, str] = {
+    "requirement": "requirement_summary",
+    "design": "design_scheme",
+    "ddl": "ddl_content",
+    "sql": "sql_content",
+    "review": "review_result",
+    "dqc": "dqc_result",
+}
+
 # 变更管理节点流水线
 _CHANGE_PHASES: list[tuple[str, Any]] = [
     ("change_identify", node_change_identify),
@@ -373,11 +384,13 @@ def _run_pipeline(
     # 初始化错误恢复策略
     recovery = RecoveryStrategy()
 
-    # P1-3 降级冻结基线：上次干净 checkpoint 时的 errors 长度（errors 只增不减，
-    # 超过基线 = 出现过降级）。resume 恢复的旧快照若含历史 errors，基线随
-    # 管道启动时的 errors 初始化，不误冻结干净 Phase。
-    checkpoint_errors_baseline = len(state.get("errors") or [])
-    checkpoint_frozen = False
+    # P1-3 checkpoint 产物判据（run12 实录 2026-10-27 替代 errors 基线冻结）：
+    # 旧规则「任一 Phase 完成时 errors 超启动基线 → 永久冻结」在 Phase1 良性
+    # 降级（勘误注记类 errors）时冻结全程，--resume 永远失效。新规则：前缀内
+    # 每个已知 Phase 的产物 state 键在场即可 checkpoint——降级但产物完整
+    # （如修复循环保留原 SQL）可续跑；产物真缺失（fixbatch 实录 sql_gen 超时
+    # → sql_content 缺失）冻结在本 Phase 及其后，resume 不会跳过失败 Phase。
+    checkpoint_products_missing = False
 
     i = 0
     while i < len(phases):
@@ -491,23 +504,21 @@ def _run_pipeline(
 
         # P1-3 断点续跑：Phase 真正完成后落 checkpoint
         # （halt 的 Phase、回环 continue 重审中的 review 均不会走到这里）
-        # 降级冻结：本 Phase 起出现降级（节点吞异常继续跑）时不记入
-        # completed 前缀并冻结后续 checkpoint——前缀必须是干净前缀，
-        # --resume 才能从首个降级 Phase 重跑而非跳过失败部分
-        # （fixbatch-check 实录：sql_gen 超时降级仍被标记 completed，
-        # 失败运行 resume 变 no-op）。判定用基线而非单次 pass 增量：
-        # 修复循环降级的 errors 产生在上一 pass 的 _run_fix_loop 里。
-        if on_phase_complete is not None and not halted and not checkpoint_frozen:
-            if len(state.get("errors") or []) > checkpoint_errors_baseline:
-                checkpoint_frozen = True
-                logger.info(
-                    "[task=%s] 断点续跑: phase=%s 降级完成（errors=%d），"
-                    "checkpoint 冻结在上一干净 Phase，--resume 将从该 Phase 重跑",
+        # 产物在场判据：本 Phase 产物键缺失 → 本 Phase 及其后不 checkpoint
+        # （前缀完整性——resume 不得跳过产物缺失的失败 Phase）；
+        # 降级但产物完整 → 照常 checkpoint（resume 从断点续跑而非从头重来）
+        if on_phase_complete is not None and not halted:
+            required_key = _CHECKPOINT_PRODUCT_KEYS.get(phase_name)
+            if required_key and not state.get(required_key):
+                checkpoint_products_missing = True
+                logger.warning(
+                    "[task=%s] 断点续跑: phase=%s 产物 %s 缺失，"
+                    "checkpoint 冻结在本 Phase 及其后，--resume 将从本 Phase 重跑",
                     req_name,
                     phase_name,
-                    len(state.get("errors") or []),
+                    required_key,
                 )
-            else:
+            elif not checkpoint_products_missing:
                 try:
                     on_phase_complete(phase_name, state)
                 except Exception:
