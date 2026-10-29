@@ -88,11 +88,13 @@ def list_runs() -> list[RunSummary]:
 
 @router.post("/run", response_model=RunAccepted, status_code=201)
 def create_run(payload: RunRequest) -> RunAccepted:
-    if reg.registry.is_running():
+    if reg.registry.is_running():  # 快路径；真正的原子门在 start_once
         raise HTTPException(409, "已有运行中任务（单会话约束），请等待完成或先停止")
     if not os.environ.get("ANTHROPIC_AUTH_TOKEN"):
         raise HTTPException(422, "LLM key 未配置：请设置 ANTHROPIC_AUTH_TOKEN 环境变量后重启服务")
-    name = reg.registry.start(payload.requirement, payload.name)
+    name = reg.registry.start_once(payload.requirement, payload.name)
+    if name is None:  # 竞态兜底：快路径后另一请求已抢先 start
+        raise HTTPException(409, "已有运行中任务（单会话约束），请等待完成或先停止")
     return RunAccepted(name=name)
 
 

@@ -67,3 +67,18 @@ def test_registry_name_collision_gets_suffix(fresh_registry, tmp_path):
     (tmp_path / "需求A").mkdir()
     name = r.start("# 需求A", name=None)
     assert name != "需求A"  # 带时间戳后缀
+
+
+def test_start_once_concurrent_single_winner(fresh_registry):
+    """并发 start_once：恰好 1 个成功，其余拿到 409 信号（None），session 唯一。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    r = fresh_registry
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        results = list(pool.map(lambda i: r.start_once(f"# 并发需求{i}"), range(10)))
+    winners = [n for n in results if n is not None]
+    assert len(winners) == 1
+    assert winners[0].startswith("并发需求")
+    assert r.is_running() is True
+    assert r.session is not None
+    assert r.session.worker_args["requirement_name"] == winners[0]

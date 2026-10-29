@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -74,6 +75,8 @@ class RunRegistry:
         self.run_name: str = ""
         self.started_at: float = 0.0
         self.finished_at: float | None = None
+        # 409 检查与 start 的原子门：并发 POST /api/run 不再可能双 worker
+        self._lock = threading.Lock()
 
     def _make_session(self) -> UiSession:
         return UiSession()  # 测试注入点
@@ -94,6 +97,16 @@ class RunRegistry:
         self.session = self._make_session()
         self.session.start_worker(requirement_text, requirement_name=final_name)
         return final_name
+
+    def start_once(self, requirement_text: str, name: str | None = None) -> str | None:
+        """原子地「检查空闲 + 起 worker」——封死 is_running 与 start 之间的
+        竞态窗口（并发 POST 双 worker 写同一输出目录，session.py:82 警告场景）。
+        已有运行中任务返回 None（调用方翻译为 409），成功返回最终运行名。
+        """
+        with self._lock:
+            if self.is_running():
+                return None
+            return self.start(requirement_text, name)
 
 
 # 模块级单例：routes.py / fresh_registry fixture 经 reg.registry 访问
