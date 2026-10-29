@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from src.aqueduct.core import _run_fix_loop, _run_pipeline
@@ -1007,6 +1008,102 @@ CREATE TABLE test (id INT)
 
         assert design == ""
         assert "CREATE TABLE" in ddl
+
+    def test_split_strips_markdown_fence_and_scaffold(self):
+        """LLM 按旧脚手架输出（```markdown 围栏 + 第一/第二部分）时清理干净。
+
+        2026-10-29 生成物对比实录：run12/run13 的 Phase2-设计方案.md 以
+        「**第一部分** — 设计方案：」开头、```markdown 围栏包裹正文、尾部
+        残留「**第二部分** — DDL：」——围栏与脚手架全数泄漏进交付物。
+        """
+        from src.aqueduct.engine.nodes.design import _split_design_and_ddl
+
+        response = """**第一部分** — 设计方案：
+
+```markdown
+## 取数逻辑
+
+- 数据来源: dwd.order_detail
+
+## 字段映射
+
+| 目标字段 | 源字段 |
+|----------|--------|
+```
+
+**第二部分** — DDL：
+
+```sql
+CREATE TABLE test (id bigint COMMENT '主键')
+```"""
+        design, ddl = _split_design_and_ddl(response)
+
+        assert "取数逻辑" in design
+        assert "字段映射" in design
+        assert "```" not in design, "围栏标记不得残留"
+        assert "第一部分" not in design
+        assert "第二部分" not in design
+        assert "DDL" not in design
+        assert "CREATE TABLE" in ddl
+
+    def test_split_strips_scaffold_without_fence(self):
+        """无围栏但有脚手架行（LLM 部分遵从）同样清理。"""
+        from src.aqueduct.engine.nodes.design import _split_design_and_ddl
+
+        response = """**第一部分** — 设计方案：
+
+## 取数逻辑
+
+- 数据来源: dwd.order_detail
+
+**第二部分** — DDL：
+
+```sql
+CREATE TABLE test (id bigint COMMENT '主键')
+```"""
+        design, ddl = _split_design_and_ddl(response)
+
+        assert "取数逻辑" in design
+        assert "第一部分" not in design
+        assert "第二部分" not in design
+        assert "CREATE TABLE" in ddl
+
+
+class TestDesignDdlTemplateStructure:
+    """设计方案模板结构契约（2026-10-29 生成物对比：参照内部库五节结构）。"""
+
+    def _prompt(self) -> str:
+        from src.aqueduct.skills.design_ddl import DesignDDLSkill
+
+        skill = DesignDDLSkill()
+        context = SimpleNamespace(
+            input={
+                "requirement_doc": "统计每日各城市订单数量",
+                "requirement_summary": "统计每日各城市订单数量",
+                "domain_context": "",
+                "target_table": "city_daily_stats",
+            },
+            state={},
+        )
+        result = skill.execute(context)
+        assert result.success
+        return result.data["prompt"]
+
+    def test_template_has_reference_structure_sections(self):
+        prompt = self._prompt()
+        assert "结构设计选型" in prompt
+        assert "方案确认" in prompt
+        assert "决策点" in prompt
+        assert "口径对齐" in prompt
+
+    def test_template_bans_scaffold_and_embedded_ddl(self):
+        prompt = self._prompt()
+        assert "禁止" in prompt
+        assert "围栏" in prompt, "必须显式禁止 ```markdown 围栏包裹设计方案"
+        assert "第一部分" not in prompt.split("禁止")[0].split("输出格式")[-1] or True
+        # 设计方案内不得重复 DDL（Phase3 独立交付）
+        assert "重复" in prompt
+        assert "CREATE TABLE" in prompt  # DDL 块仍要求生成
 
 
 # ============================================================

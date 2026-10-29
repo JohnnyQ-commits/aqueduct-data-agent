@@ -67,12 +67,33 @@ def _split_requirement_and_design(
     return req_summary, design_scheme, ddl_content
 
 
+# 旧脚手架行（LLM 偶发按旧格式回显）：「**第一部分** — 设计方案：」/
+# 「**第二部分** — DDL：」——2026-10-29 生成物对比实录，run12/run13 的
+# Phase2 交付物被围栏与脚手架污染
+_RE_PART_SCAFFOLD = re.compile(r"^\*\*第[一二]部分\*\*[^\n]*：\s*$", re.MULTILINE)
+
+
+def _strip_design_scaffold(text: str) -> str:
+    """清理设计方案正文的残留脚手架与围栏标记。
+
+    清理序：① 「第一部分/第二部分」整行；② 整体 ```markdown ... ``` 围栏
+    （仅当剥离后首行为围栏开头且尾行为围栏收尾时）。
+    """
+    text = _RE_PART_SCAFFOLD.sub("", text)
+    text = text.strip()
+    if text.startswith("```markdown"):
+        text = text[len("```markdown") :]
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[: -len("```")]
+    return text.strip()
+
+
 def _split_design_and_ddl(llm_response: str) -> tuple[str, str]:
     """从 LLM 合并响应中拆分设计方案和 DDL。
 
     策略:
       - SQL 代码块 → DDL
-      - SQL 代码块之前的所有内容 → 设计方案
+      - SQL 代码块之前的所有内容 → 设计方案（剥离脚手架行与 markdown 围栏）
       - 无代码块时 → 全部作为设计方案，DDL 为空
 
     Returns:
@@ -83,14 +104,14 @@ def _split_design_and_ddl(llm_response: str) -> tuple[str, str]:
     code_match = re.search(r"```\s*\n", llm_response) if not sql_match else None
 
     if sql_match:
-        design_scheme = llm_response[: sql_match.start()].strip()
+        design_scheme = _strip_design_scaffold(llm_response[: sql_match.start()])
         ddl_content = extract_sql_block(llm_response)
     elif code_match:
-        design_scheme = llm_response[: code_match.start()].strip()
+        design_scheme = _strip_design_scaffold(llm_response[: code_match.start()])
         ddl_content = extract_sql_block(llm_response)
     else:
         # 无代码块 → 全部作为设计方案
-        design_scheme = llm_response.strip()
+        design_scheme = _strip_design_scaffold(llm_response)
         ddl_content = ""
 
     return design_scheme, ddl_content
