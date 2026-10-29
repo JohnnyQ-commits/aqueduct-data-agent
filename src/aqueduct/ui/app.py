@@ -260,7 +260,18 @@ def create_app(
         demo.load(
             _restore,
             inputs=None,
-            outputs=[progress_md, status_md, btn_start, qa_group, qa_md, answers_tb, session_state],
+            # deliverables 必须在声明里：last_result 分支 yield _final_update
+            # 含交付物 File——漏声明时 Gradio 6 校验拒绝（跑完刷新 toast 报错实录）
+            outputs=[
+                progress_md,
+                status_md,
+                btn_start,
+                qa_group,
+                qa_md,
+                answers_tb,
+                session_state,
+                deliverables,
+            ],
         )
 
     return demo

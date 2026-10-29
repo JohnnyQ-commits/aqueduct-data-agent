@@ -270,6 +270,42 @@ class TestRestoreOnLoad:
         assert "✅" in _get(final[comp["status"]], "value")
         assert _get(final[comp["btn_start"]], "interactive") is True
 
+    def test_restore_declared_outputs_cover_yield_keys(self):
+        """回归实录（2026-10-29 UI 首次实跑）：跑完后刷新页面 toast 报错
+        「Returned component not specified as output of function」——
+        _restore 的 demo.load 输出声明漏了 deliverables（File），而
+        last_result 分支 yield _final_update 含该组件，Gradio 6 校验拒绝。
+
+        契约：事件生成器 yield 的 dict 键必须 ⊆ 声明的 outputs 组件集。"""
+        from src.aqueduct.ui import app as ui_app
+        from src.aqueduct.ui.session import UiSession
+
+        class DeadSession(UiSession):
+            def is_alive(self):
+                return False
+
+        session = DeadSession()
+        demo = ui_app.create_app()
+        demo._aq_session_holder["session"] = session
+        demo._aq_session_holder["last_result"] = (session, _final_result(artifacts=["a.sql"]))
+        fns = demo.fns.values() if hasattr(demo.fns, "values") else demo.fns
+        listener = next(f for f in fns if getattr(f.fn, "__name__", "") == "_restore")
+        declared = set(listener.outputs)
+        # 页面有两个 File（上传 req_file 在前、交付物 deliverables 在后），取后者
+        file_comp = [b for b in demo.blocks.values() if type(b).__name__ == "File"][-1]
+
+        # 交付物 File 必须在 _restore 声明输出里（跑完刷新要能渲染下载清单）
+        assert file_comp in declared
+        # 且生成器 yield 的每个 dict 键都不越界
+        for upd in listener.fn():
+            assert set(upd.keys()) <= declared
+        # 终态 yield 确实把交付物清单填进 File
+        final = listener.fn()
+        last = None
+        for last in final:
+            if file_comp in last:
+                assert _get(last[file_comp], "value") == ["a.sql"]
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
