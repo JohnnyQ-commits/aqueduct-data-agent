@@ -1,0 +1,35 @@
+import type { CurrentRun, LineagePayload, RunSummary } from "../types";
+
+async function j<T>(resp: Response): Promise<T> {
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => ({ detail: resp.statusText }));
+    throw new Error(body.detail ?? `HTTP ${resp.status}`);
+  }
+  return resp.json() as Promise<T>;
+}
+
+export const api = {
+  listRuns: () => fetch("/api/runs").then((r) => j<RunSummary[]>(r)),
+  currentRun: () => fetch("/api/runs/current").then((r) => j<CurrentRun>(r)),
+  createRun: (requirement: string, name?: string) =>
+    fetch("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requirement, name }),
+    }).then((r) => j<{ name: string }>(r)),
+  confirm: (action: "continue" | "stop" | "skip", answers: string[]) =>
+    fetch("/api/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, answers }),
+    }).then((r) => j<{ accepted: boolean }>(r)),
+  lineage: (name: string) =>
+    fetch(`/api/runs/${encodeURIComponent(name)}/lineage`).then((r) => j<LineagePayload>(r)),
+  artifact: (name: string, file: string) =>
+    fetch(
+      `/api/runs/${encodeURIComponent(name)}/artifacts/${file
+        .split("/")
+        .map(encodeURIComponent)
+        .join("/")}`,
+    ).then((r) => r.text()),
+};
