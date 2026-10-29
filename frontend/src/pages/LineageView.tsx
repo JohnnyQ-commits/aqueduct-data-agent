@@ -9,13 +9,23 @@ export default function LineageView({ name }: { name: string }) {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
+    setError("");
+    setFlow(null);
     api
       .lineage(name)
-      .then((p) => setFlow(lineageToFlow(p)))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+      .then((p) => {
+        if (!cancelled) setFlow(lineageToFlow(p));
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [name]);
 
-  if (error) return <p style={{ color: "var(--text-dim)" }}>{error}</p>;
+  if (error) return <p>{error}</p>;
   if (!flow) return <p>血缘解析中…</p>;
   return (
     <div style={{ height: 480, border: "1px solid var(--border)", borderRadius: 8, marginTop: 12 }}>
