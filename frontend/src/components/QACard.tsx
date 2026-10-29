@@ -3,7 +3,9 @@ import { api } from "../api/client";
 import MarkdownView from "./MarkdownView";
 import type { ConfirmInfo } from "../types";
 
-/** 逐题输入框 + 三出口。skip 由后端翻译为空答案继续（与 600s 超时降级同语义）。 */
+/** 逐题输入框 + 三出口。skip 由后端翻译为空答案继续（与 600s 超时降级同语义）。
+ *  continue 提交必须保留空串占位（只 trim 不 filter）：后端 pair_answers 按位置对齐，
+ *  压缩数组会让跳答 Q1 的 Q2 回答错位到 Q1；空串在后端按「未回答」处理。 */
 export default function QACard({ info }: { info: ConfirmInfo }) {
   const [answers, setAnswers] = useState<string[]>(info.questions.map(() => ""));
   const [accepted, setAccepted] = useState<boolean | null>(null);
@@ -11,7 +13,7 @@ export default function QACard({ info }: { info: ConfirmInfo }) {
   const send = async (action: "continue" | "stop" | "skip") => {
     const r = await api.confirm(
       action,
-      action === "continue" ? answers.map((a) => a.trim()).filter(Boolean) : [],
+      action === "continue" ? answers.map((a) => a.trim()) : [],
     );
     setAccepted(r.accepted);
   };

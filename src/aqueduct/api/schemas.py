@@ -54,7 +54,10 @@ class RunRequest(BaseModel):
 
 class ConfirmPayload(BaseModel):
     action: str = Field(pattern="^(continue|stop|skip)$")
-    answers: list[str] = []
+    answers: list[str] = Field(
+        default=[],
+        description="按位置对齐 questions，空串=未答，勿压缩数组（跳答某题时占位）",
+    )
 
 
 class ConfirmAck(BaseModel):
