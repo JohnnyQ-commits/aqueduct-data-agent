@@ -111,6 +111,23 @@ aqueduct --verbose dev requirement.md
 aqueduct dev --ui
 ```
 
+### Web UI
+
+A React single-page frontend served by a local FastAPI server, with pipeline progress, the Phase 1 confirmation Q&A, and the deliverables viewer in the browser:
+
+```bash
+pip install -e ".[webui]"
+
+# Build the frontend (Node 22)
+cd frontend && npm install && npm run build && cd ..
+
+# Serve at http://127.0.0.1:8000
+aqueduct ui
+```
+
+- If `frontend/dist` has not been built, `aqueduct ui` automatically falls back to the minimal Gradio demo (`pip install "aqueduct[ui]"`).
+- Frontend development: run `npm run dev` in `frontend/` — the Vite dev server proxies `/api` to `127.0.0.1:8000`, so you can hot-reload the UI against a running `aqueduct ui`.
+
 ### Python API
 
 ```python
@@ -532,6 +549,10 @@ aqueduct change 原始需求.md 新需求.md -d "新增指标"
 
 # SQL 规范校验
 aqueduct validate 查询.sql --strict
+
+# Web UI：FastAPI 托管 React 前端（需 pip install -e ".[webui]"，
+# 并在 frontend/ 下 npm install && npm run build；未构建时自动回退 Gradio）
+aqueduct ui
 ```
 
 ### 三种使用方式
