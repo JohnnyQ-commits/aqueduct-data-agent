@@ -156,9 +156,7 @@ class TestUICommand:
 
         # threading / webbrowser 是 _ui_mode 函数内 import，patch 模块属性最稳
         monkeypatch.setattr("threading.Timer", FakeTimer)
-        monkeypatch.setattr(
-            "webbrowser.open", lambda url: called.update(opened=url)
-        )
+        monkeypatch.setattr("webbrowser.open", lambda url: called.update(opened=url))
 
         args = types.SimpleNamespace(command="ui", verbose=False)
         code = cli_main._ui_mode(args)
