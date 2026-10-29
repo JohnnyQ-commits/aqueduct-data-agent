@@ -10,6 +10,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    setupFiles: "./src/tests/setup.ts",
     // forks/threads 池在本机启动 worker 超时（Windows + Node 22.21），vmThreads 正常
     pool: "vmThreads",
   },

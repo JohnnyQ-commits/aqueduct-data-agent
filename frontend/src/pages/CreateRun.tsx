@@ -1,3 +1,76 @@
+import { useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api } from "../api/client";
+import MarkdownView from "../components/MarkdownView";
+
 export default function CreateRun() {
-  return <h2>新建运行</h2>;
+  const [text, setText] = useState("");
+  const [mode, setMode] = useState<"edit" | "preview">("edit");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const navigate = useNavigate();
+
+  const submit = async () => {
+    if (!text.trim()) {
+      setError("需求内容不能为空");
+      return;
+    }
+    setError("");
+    setBusy(true);
+    try {
+      const { name } = await api.createRun(text);
+      navigate(`/run/${encodeURIComponent(name)}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <h2>新建运行</h2>
+      <div className="card" style={{ padding: 0 }}>
+        <div style={{ display: "flex", gap: 8, padding: "8px 12px", borderBottom: "1px solid var(--border)" }}>
+          {(["edit", "preview"] as const).map((m) => (
+            <button key={m} className={`tab${mode === m ? " active" : ""}`} onClick={() => setMode(m)}>
+              {m === "edit" ? "编辑" : "预览"}
+            </button>
+          ))}
+          <span style={{ flex: 1 }} />
+          <button className="btn" onClick={() => fileRef.current?.click()}>上传 .md</button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".md,.txt"
+            hidden
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              if (f) setText(await f.text());
+            }}
+          />
+        </div>
+        {mode === "edit" ? (
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="在此粘贴需求文档内容（markdown）…"
+            style={{ width: "100%", minHeight: "46vh", border: "none", resize: "vertical",
+              background: "transparent", color: "var(--text)", padding: 16, outline: "none",
+              fontFamily: "inherit", fontSize: 14 }}
+          />
+        ) : (
+          <div style={{ minHeight: "46vh", padding: 16 }}>
+            <MarkdownView text={text || "*（空）*"} />
+          </div>
+        )}
+      </div>
+      {error && <div className="banner err" style={{ marginTop: 12 }}>{error}</div>}
+      <div style={{ marginTop: 16, display: "flex", gap: 12 }}>
+        <button className="btn primary" disabled={busy} onClick={submit}>
+          {busy ? "提交中…" : "开始运行"}
+        </button>
+      </div>
+    </div>
+  );
 }
