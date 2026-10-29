@@ -9,12 +9,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 
 from . import registry as reg
 from .schemas import (
@@ -130,3 +133,49 @@ def confirm(payload: ConfirmPayload) -> ConfirmAck:
         # 与 600s 答题超时降级同一引擎语义：空答案继续
         return ConfirmAck(accepted=sess.submit("continue", []))
     return ConfirmAck(accepted=sess.submit(payload.action, payload.answers))
+
+
+SSE_POLL_SECONDS = 0.5
+
+
+def _compact_snapshot() -> tuple[str, bool]:
+    """紧凑快照 JSON + 是否终态（SSE 载荷——字段少，前端收到事件后再拉全量快照）。"""
+    sess = reg.registry.session
+    if sess is None:
+        return json.dumps({"status": "idle"}, ensure_ascii=False), False
+    result = None
+    terminal = False
+    if sess.result is not None:
+        result = _result_payload(sess)
+        terminal = True
+    elif not sess.is_alive():
+        result = _result_payload(sess)  # 死未落终态 → 合成错误，也按终态关流
+        terminal = True
+    payload = {
+        "status": _status_of(sess),
+        "idx": sess.current_idx,
+        "confirm": sess.pending_confirm is not None,
+        "result": result,
+    }
+    return json.dumps(payload, ensure_ascii=False), terminal
+
+
+@router.get("/events")
+async def events() -> StreamingResponse:
+    """快照 diff 转推送：0.5s 读一次快照，有变化才 yield；终态事件后关流。
+
+    线程握手契约不改——快照读取全是普通属性访问，asyncio.sleep 让出事件循环。
+    """
+
+    async def gen():
+        last = ""
+        while True:
+            snap, terminal = _compact_snapshot()
+            if snap != last:
+                last = snap
+                yield f"data: {snap}\n\n"
+            if terminal:
+                return
+            await asyncio.sleep(SSE_POLL_SECONDS)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
