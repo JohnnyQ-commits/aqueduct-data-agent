@@ -1,0 +1,41 @@
+"""FastAPI 应用工厂 — 托管 API + 已构建的 frontend/dist（SPA 回落）。"""
+
+from __future__ import annotations
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from .routes import router
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="Aqueduct Web UI", version="0.1.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173"],  # Vite dev server
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.include_router(router)
+    _mount_frontend(app)
+    return app
+
+
+def _mount_frontend(app: FastAPI) -> None:
+    """托管 frontend/dist；未构建时仅 API 可用（CLI 会回退 Gradio）。"""
+    from ..config.settings import get_settings
+
+    dist = get_settings().project_root / "frontend" / "dist"
+    if not (dist / "index.html").exists():
+        return
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    assets = dist / "assets"
+    if assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa(full_path: str) -> FileResponse:
+        # /api/* 已由 router 先行匹配；其余全部回落 index.html（单页路由）
+        return FileResponse(dist / "index.html")
