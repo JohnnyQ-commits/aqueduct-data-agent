@@ -1,0 +1,100 @@
+"""运行注册表 — 内存 session 持有 + output/ 目录扫描派生历史。
+
+无数据库：运行中状态来自内存（单会话），历史状态从磁盘产物派生。
+引擎零改动：这里只是 UiSession（aqueduct.ui.session）的第二个消费者，
+与 Gradio app.py 的 holder 模式同构。
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ..config.settings import get_settings
+from ..ui.session import UiSession
+
+# 历史状态判据（扫盘派生）：交付总报告在场 = 完成，否则视为中断/失败
+REPORT_MARKER = "Phase6-交付总报告.md"
+_LOG_PREFIX = "task."
+
+
+def get_output_dir() -> Path:
+    """产物根目录（测试注入点）。"""
+    return get_settings().output_dir
+
+
+def derive_run_name(requirement_text: str) -> str:
+    """从需求首个 markdown 标题派生运行名；无标题用时间戳兜底。
+
+    保留中文与连字符，其余字符折叠为下划线，截断到 64 字符。
+    """
+    m = re.search(r"^\s*#\s+(.+)$", requirement_text, re.MULTILINE)
+    raw = m.group(1).strip() if m else ""
+    name = re.sub(r"[^\w一-鿿-]+", "_", raw).strip("_")
+    if not name:
+        name = "webui_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+    return name[:64]
+
+
+def scan_run_dirs() -> list[dict]:
+    """扫描 output/ 下每个运行子目录，派生只读历史条目（新→旧）。"""
+    out_dir = get_output_dir()
+    if not out_dir.is_dir():
+        return []
+    runs: list[dict] = []
+    for d in sorted(out_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not d.is_dir():
+            continue
+        artifacts = sorted(
+            f.name for f in d.iterdir() if f.is_file() and not f.name.startswith(_LOG_PREFIX)
+        )
+        runs.append(
+            {
+                "name": d.name,
+                "status": "completed" if (d / REPORT_MARKER).exists() else "failed",
+                "created_at": datetime.fromtimestamp(
+                    d.stat().st_mtime, tz=timezone.utc
+                ).isoformat(),
+                "artifact_count": len(artifacts),
+                "artifacts": artifacts,
+                "current": False,
+            }
+        )
+    return runs
+
+
+class RunRegistry:
+    """单会话运行持有者（无并发运行；POST /api/run 前置校验 is_running）。"""
+
+    def __init__(self) -> None:
+        self.session: UiSession | None = None
+        self.requirement_text: str = ""
+        self.run_name: str = ""
+        self.started_at: float = 0.0
+        self.finished_at: float | None = None
+
+    def _make_session(self) -> UiSession:
+        return UiSession()  # 测试注入点
+
+    def is_running(self) -> bool:
+        return self.session is not None and self.session.is_alive()
+
+    def start(self, requirement_text: str, name: str | None = None) -> str:
+        """起 worker（调用方已保证无运行中任务）。返回最终运行名。"""
+        final_name = name or derive_run_name(requirement_text)
+        out = get_output_dir()
+        if (out / final_name).exists():  # 撞历史目录名 → 追加时间戳
+            final_name = f"{final_name}_{datetime.now().strftime('%H%M%S')}"
+        self.requirement_text = requirement_text
+        self.run_name = final_name
+        self.started_at = time.time()
+        self.finished_at = None
+        self.session = self._make_session()
+        self.session.start_worker(requirement_text, requirement_name=final_name)
+        return final_name
+
+
+# 模块级单例：routes.py / fresh_registry fixture 经 reg.registry 访问
+registry = RunRegistry()
