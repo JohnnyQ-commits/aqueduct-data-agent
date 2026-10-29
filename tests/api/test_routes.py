@@ -145,3 +145,44 @@ def test_confirm_stale_guard(client, fresh_registry):
 def test_confirm_invalid_action(client):
     resp = client.post("/api/confirm", json={"action": "explode", "answers": []})
     assert resp.status_code == 422
+
+
+def test_artifact_read_ok(client, fresh_registry, tmp_path):
+    d = tmp_path / "run1"
+    d.mkdir()
+    (d / "Phase3-表结构.sql").write_text("CREATE TABLE t(x INT);", encoding="utf-8")
+    resp = client.get("/api/runs/run1/artifacts/Phase3-表结构.sql")
+    assert resp.status_code == 200
+    assert "CREATE TABLE" in resp.text
+
+
+def test_artifact_path_traversal_blocked(client, fresh_registry):
+    resp = client.get("/api/runs/run1/artifacts/../../pyproject.toml")
+    assert resp.status_code == 404
+
+
+def test_artifact_missing(client, fresh_registry, tmp_path):
+    (tmp_path / "run1").mkdir()
+    resp = client.get("/api/runs/run1/artifacts/nope.sql")
+    assert resp.status_code == 404
+
+
+def test_lineage_from_sql(client, fresh_registry, tmp_path):
+    d = tmp_path / "run1"
+    d.mkdir()
+    (d / "Phase4-run1.sql").write_text(
+        "INSERT OVERWRITE TABLE dw.target\nSELECT a.uid AS user_id, b.amt AS total_amt\n"
+        "FROM ods.orders a JOIN ods.pay b ON a.uid=b.uid;",
+        encoding="utf-8",
+    )
+    resp = client.get("/api/runs/run1/lineage")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["target_table"]
+    assert body["field_lineage"]  # 解析出字段映射
+
+
+def test_lineage_404_without_sql(client, fresh_registry, tmp_path):
+    (tmp_path / "run2").mkdir()
+    resp = client.get("/api/runs/run2/lineage")
+    assert resp.status_code == 404

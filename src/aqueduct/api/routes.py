@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from . import registry as reg
 from .schemas import (
@@ -25,6 +25,8 @@ from .schemas import (
     ConfirmPayload,
     ConfirmQuestion,
     CurrentRun,
+    LineageField,
+    LineagePayload,
     RunAccepted,
     RunRequest,
     RunResult,
@@ -179,3 +181,41 @@ async def events() -> StreamingResponse:
             await asyncio.sleep(SSE_POLL_SECONDS)
 
     return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+def _safe_run_dir(name: str) -> Path:
+    """解析运行目录并防路径穿越（name 与 file_path 双重校验）。"""
+    out = reg.get_output_dir().resolve()
+    run_dir = (out / name).resolve()
+    if not run_dir.is_relative_to(out) or not run_dir.is_dir():
+        raise HTTPException(404, "run not found")
+    return run_dir
+
+
+@router.get("/runs/{name}/artifacts/{file_path:path}")
+def read_artifact(name: str, file_path: str) -> FileResponse:
+    run_dir = _safe_run_dir(name)
+    target = (run_dir / file_path).resolve()
+    if not target.is_relative_to(run_dir) or not target.is_file():
+        raise HTTPException(404, "artifact not found")
+    return FileResponse(target)
+
+
+@router.get("/runs/{name}/lineage", response_model=LineagePayload)
+def lineage(name: str) -> LineagePayload:
+    """重跑 LineageParser 提取结构化血缘（纯解析、确定性强，历史运行同样可用）。"""
+    run_dir = _safe_run_dir(name)
+    sqls = sorted(p for p in run_dir.glob("Phase4-*.sql"))
+    if not sqls:
+        raise HTTPException(404, "该运行无 ETL SQL 产物，无法生成血缘")
+    from ..tools.lineage import LineageParser
+
+    parser = LineageParser(str(sqls[0]))
+    parser.load_sql()
+    parser.parse_table_lineage()
+    parser.parse_field_lineage()
+    return LineagePayload(
+        target_table=parser.target_table or "",
+        source_tables=list(parser.source_tables or []),
+        field_lineage=[LineageField(**f) for f in parser.field_lineage],
+    )
