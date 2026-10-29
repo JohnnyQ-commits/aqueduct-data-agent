@@ -1,0 +1,343 @@
+"""DQC greenfield 验证路径——目标表未建时临时表物化 + UNVERIFIED 分类。
+
+2026-10-29 UI 首跑实录：合成需求目标表 dm_tc_waybillinfo.dws_dept_waybill_daily_di
+不在平台（greenfield），20 个 DQC 用例 19 个死 Table not found——全是「未验证」
+而非质量 FAIL，仪表盘红成一片信息量为零（run10b 限流 18 连死同族问题）。
+
+两段修法（用户拍板 2026-10-29）：
+1. **临时表路径（主路）**：tmp_ 前缀库权限探针实测通过（create/select/drop 全 OK），
+   目标表未建时把 Phase4 ETL SELECT 物化为 tmp_<db>.<tbl>，DQC 用例改指临时表
+   实跑，跑完清理；
+2. **UNVERIFIED 分类（兜底）**：临时表建失败（权限/引擎）时，Table not found
+   类失败标 UNVERIFIED，与真实 FAIL 分流——仪表盘不再把环境性失败记成质量缺陷。
+"""
+
+from __future__ import annotations
+
+from src.aqueduct.engine.nodes.dqc import (
+    _classify_status,
+    _extract_etl_select,
+    _rewrite_sql_target,
+    _temp_table_name,
+)
+
+_TARGET = "dm_tc_waybillinfo.dws_dept_waybill_daily_di"
+
+_ETL = """insert overwrite table dm_tc_waybillinfo.dws_dept_waybill_daily_di partition(inc_day)
+select
+    coalesce(p.dept_code, k.dept_code) as dept_code,
+    dim.dept_name
+from dm_tc_waybillinfo.dwd_deliver_waybill_info_dtl_di p
+;
+"""
+
+# 多语句 ETL（DWS+ADS 两段），临时表只物化目标表那一段
+_ETL_MULTI = (
+    _ETL
+    + """
+insert overwrite table dm_tc_waybillinfo.ads_dept_waybill_weekly partition(inc_day)
+select dept_code, sum(pickup_cnt) from dm_tc_waybillinfo.dws_dept_waybill_daily_di
+group by dept_code
+;
+"""
+)
+
+
+class TestTempTableHelpers:
+    def test_temp_table_name_qualified(self):
+        assert _temp_table_name(_TARGET) == "tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di"
+
+    def test_temp_table_name_bare_fallback(self):
+        assert _temp_table_name("dws_x") == "tmp__direct.dws_x"
+
+    def test_extract_etl_select_simple(self):
+        sel = _extract_etl_select(_ETL)
+        assert sel is not None
+        assert sel.lstrip().startswith("select")
+        assert "insert" not in sel.lower()
+        assert "dwd_deliver_waybill_info_dtl_di" in sel
+
+    def test_extract_etl_select_multi_statement_picks_target(self):
+        sel = _extract_etl_select(_ETL_MULTI)
+        assert sel is not None
+        assert "dwd_deliver_waybill_info_dtl_di" in sel
+        assert "ads_dept_waybill_weekly" not in sel.lower()
+
+    def test_extract_etl_select_none_when_no_insert(self):
+        assert _extract_etl_select("select 1 as x") is None
+
+    def test_rewrite_sql_target_qualified_and_bare(self):
+        sql = f"""select count(*) from {_TARGET} t
+left join dim.dim_dept_info_df d on t.dept_code = d.dept_code
+union all
+select dept_code from dws_dept_waybill_daily_di"""
+        rewritten = _rewrite_sql_target(
+            sql, _TARGET, "tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di"
+        )
+        # 原名作为独立表引用必须消失（tmp_ 前缀产物天然含原子串，按引用形态断言）
+        assert "from dm_tc_waybillinfo.dws_dept_waybill_daily_di" not in rewritten
+        assert "from dws_dept_waybill_daily_di" not in rewritten
+        assert rewritten.count("tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di") == 2
+        assert "dim.dim_dept_info_df" in rewritten, "其他表不受影响"
+
+    def test_rewrite_sql_target_does_not_touch_other_tables(self):
+        sql = "select count(*) from dm_tc_waybillinfo.dws_dept_waybill_daily_x"
+        rewritten = _rewrite_sql_target(
+            sql, _TARGET, "tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di"
+        )
+        assert "dws_dept_waybill_daily_x" in rewritten
+
+
+class TestClassifyStatus:
+    def _merged(self, error: str) -> dict:
+        return {"name": "-- [唯一性-主键重复] 检查", "success": False, "error": error, "time_ms": 1}
+
+    def test_pass(self):
+        assert _classify_status({"success": True, "error": ""}, _TARGET) == "PASS"
+
+    def test_table_not_found_is_unverified(self):
+        err = (
+            "提交失败: {'ok': False, 'message': \"Error while compiling statement: "
+            "FAILED: SemanticException [Error 10001]: Line 6:5 Table not found "
+            "'dws_dept_waybill_daily_di'\"}"
+        )
+        assert _classify_status(self._merged(err), _TARGET) == "UNVERIFIED"
+
+    def test_real_error_is_fail(self):
+        err = "提交失败: ParseException in expression specification"
+        assert _classify_status(self._merged(err), _TARGET) == "FAIL"
+
+
+# ---------------------------------------------------------------------------
+# 编排：探测 → 临时表物化 → 改写执行 → 清理 → 三分类
+# ---------------------------------------------------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+
+from src.aqueduct.engine.nodes.dqc import _auto_execute_dqc  # noqa: E402
+
+_DQC_SQL = """\
+-- [唯一性-主键重复] 检查主键是否重复
+select dept_code, count(*) as cnt
+from dm_tc_waybillinfo.dws_dept_waybill_daily_di
+group by dept_code
+having count(*) > 1
+;
+-- 预期: 0 行
+
+-- [边界值-负数] 计数指标无负值
+select count(*) as bad from dm_tc_waybillinfo.dws_dept_waybill_daily_di
+where pickup_waybill_cnt < 0
+;
+-- 预期: 0
+"""
+
+
+class _FakeExecutor:
+    """按 SQL 形态分流的假执行器：probe/drop/CTAS/batch 行为可配置。"""
+
+    def __init__(self, target_exists=False, ctas_ok=True):
+        self.target_exists = target_exists
+        self.ctas_ok = ctas_ok
+        self.executed: list[str] = []
+        self.batch_sqls: list[list[str]] = []
+
+    def health_check(self):
+        return SimpleNamespace(success=True, data={"message": "ok"})
+
+    def execute(self, sql):
+        self.executed.append(sql)
+        s = sql.strip().lower()
+        if s.startswith("select 1 from"):
+            if self.target_exists:
+                return SimpleNamespace(success=True, data={"rows": [[1]]})
+            return SimpleNamespace(
+                success=False,
+                error="SemanticException [Error 10001]: Table not found 'dws_dept_waybill_daily_di'",
+            )
+        if s.startswith("create table"):
+            if self.ctas_ok:
+                return SimpleNamespace(success=True, data={"rows": []})
+            return SimpleNamespace(success=False, error="Access Denied: no privilege to create")
+        return SimpleNamespace(success=True, data={"rows": []})
+
+    def execute_batch(self, sqls):
+        self.batch_sqls.append(list(sqls))
+        if self.ctas_ok:
+            results = [
+                {"success": True, "rows": [[0]], "row_count": 1, "error": "", "time_ms": 5}
+                for _ in sqls
+            ]
+        else:
+            results = [
+                {
+                    "success": False,
+                    "rows": [],
+                    "row_count": 0,
+                    "error": "SemanticException [Error 10001]: Line 5:5 Table not found "
+                    "'dws_dept_waybill_daily_di'",
+                    "time_ms": 5,
+                },
+                {
+                    "success": False,
+                    "rows": [],
+                    "row_count": 0,
+                    "error": "ParseException in expression specification",
+                    "time_ms": 5,
+                },
+            ]
+        passed = sum(1 for r in results if r["success"])
+        return SimpleNamespace(
+            success=True,
+            data={
+                "results": results,
+                "passed": passed,
+                "failed": len(results) - passed,
+                "total_time_ms": 10,
+            },
+        )
+
+
+def _make_state() -> dict:
+    return {
+        "target_table": _TARGET,
+        "sql_content": _ETL,
+        "metadata": {"requirement_name": "greenfield_test"},
+        "errors": [],
+    }
+
+
+def _run_auto(state: dict, executor: _FakeExecutor) -> dict:
+    from unittest.mock import patch
+
+    with (
+        patch("src.aqueduct.tools.registry.get_tool", return_value=executor),
+        patch("src.aqueduct.engine.nodes.dqc.save_artifact") as mock_save,
+    ):
+        _auto_execute_dqc(state, _DQC_SQL)
+    saved = {c.args[1]: c.args[2] for c in mock_save.call_args_list}
+    return saved
+
+
+class TestAutoExecuteGreenfield:
+    def test_target_exists_runs_direct(self):
+        executor = _FakeExecutor(target_exists=True)
+        state = _make_state()
+        _run_auto(state, executor)
+
+        assert state["dqc_verification_mode"] == "直接执行"
+        assert state["dqc_results"][0]["status"] == "PASS"
+        # 未做任何临时表操作
+        assert not any(s.startswith("create table") for s in executor.executed)
+        # 用例原样执行
+        assert all("tmp_" not in s for s in executor.batch_sqls[0])
+
+    def test_greenfield_builds_temp_and_rewrites(self):
+        executor = _FakeExecutor(target_exists=False, ctas_ok=True)
+        state = _make_state()
+        _run_auto(state, executor)
+
+        # CTAS 物化（Phase4 SELECT 体）+ 前后 drop 清理
+        creates = [s for s in executor.executed if s.lower().startswith("create table")]
+        assert len(creates) == 1
+        assert creates[0].startswith(
+            "create table tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di as"
+        )
+        assert "dwd_deliver_waybill_info_dtl_di" in creates[0]
+        # executed 顺序：probe → drop-before → CTAS → … → drop-after
+        assert executor.executed[1].lower().startswith("drop table if exists tmp_")
+        assert executor.executed[-1].lower().startswith("drop table if exists tmp_")
+
+        # 用例改指临时表
+        assert all(
+            "tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di" in s for s in executor.batch_sqls[0]
+        )
+        assert state["dqc_verification_mode"] == "临时表"
+        assert all(m["status"] == "PASS" for m in state["dqc_results"])
+
+    def test_ctas_fails_falls_back_unverified(self):
+        executor = _FakeExecutor(target_exists=False, ctas_ok=False)
+        state = _make_state()
+        _run_auto(state, executor)
+
+        # CTAS 尝试过但失败，用例原样执行（未改指临时表）
+        assert all("tmp_" not in s for s in executor.batch_sqls[0])
+        assert state["dqc_verification_mode"] == "目标表未建"
+        statuses = [m["status"] for m in state["dqc_results"]]
+        assert statuses == ["UNVERIFIED", "FAIL"], "目标表未建=UNVERIFIED，真实错误=FAIL"
+
+
+class TestReportUnverified:
+    def test_report_three_way_summary_and_honesty_note(self):
+        from src.aqueduct.engine.nodes.dqc import _generate_dqc_execution_report
+
+        merged = [
+            {
+                "name": "-- [唯一性-主键] 检查",
+                "success": True,
+                "error": "",
+                "time_ms": 5,
+                "status": "PASS",
+            },
+            {
+                "name": "-- [边界值-负数] 检查",
+                "success": False,
+                "error": "Table not found 'dws_dept_waybill_daily_di'",
+                "time_ms": 5,
+                "status": "UNVERIFIED",
+            },
+            {
+                "name": "-- [波动监控-环比] 检查",
+                "success": False,
+                "error": "ParseException",
+                "time_ms": 5,
+                "status": "FAIL",
+            },
+        ]
+        batch = {"passed": 1, "failed": 2, "total_time_ms": 15}
+        report = _generate_dqc_execution_report(
+            merged,
+            batch,
+            mode="临时表",
+            temp_table="tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di",
+        )
+        assert "1 PASS / 1 FAIL / 1 UNVERIFIED" in report
+        assert "UNVERIFIED（目标表未建，语义未行使）" in report
+        assert "tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di" in report, "诚实性声明含临时表名"
+        assert "CTAS" in report
+
+    def test_report_legacy_entries_fallback_to_success_flag(self):
+        from src.aqueduct.engine.nodes.dqc import _generate_dqc_execution_report
+
+        merged = [{"name": "-- [唯一性-主键] 检查", "success": True, "error": "", "time_ms": 5}]
+        report = _generate_dqc_execution_report(
+            merged, {"passed": 1, "failed": 0, "total_time_ms": 5}
+        )
+        assert "1 PASS / 0 FAIL / 0 UNVERIFIED" in report
+
+
+class TestDashboardUnverified:
+    def test_dashboard_marks_unverified_grey(self):
+        from src.aqueduct.engine.nodes.dqc import _generate_quality_dashboard
+
+        state = _make_state()
+        state["dqc_results"] = [
+            {
+                "name": "-- [唯一性-主键重复] 检查主键是否重复",
+                "success": True,
+                "error": "",
+                "time_ms": 5,
+                "status": "PASS",
+            },
+            {
+                "name": "-- [边界值-负数] 计数指标无负值",
+                "success": False,
+                "error": "Table not found 'dws_dept_waybill_daily_di'",
+                "time_ms": 5,
+                "status": "UNVERIFIED",
+            },
+        ]
+        state["dqc_verification_mode"] = "目标表未建"
+        dashboard = _generate_quality_dashboard(state, _DQC_SQL)
+        assert "未验证" in dashboard
+        assert "目标表未建" in dashboard

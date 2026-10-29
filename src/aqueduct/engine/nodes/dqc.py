@@ -411,16 +411,43 @@ def _auto_execute_dqc(state: WorkflowState, dqc_sql: str) -> None:
             state["dqc_execution_reason"] = "未解析出测试用例"
             return
 
-        # 批量执行
-        batch_result = executor.execute_batch(sqls=[tc["sql"] for tc in test_cases])
+        # greenfield 探测：目标表未建 → 临时表物化路径（2026-10-29 用户拍板）
+        # tmp_ 前缀库权限已实测通过（create/select/drop 全 OK）；CTAS 失败落
+        # UNVERIFIED 兜底，用例语义未行使与真实质量 FAIL 分流
+        target = state.get("target_table", "")
+        temp_table: str | None = None
+        mode = "直接执行"
+        if target and "." in target:
+            probe = executor.execute(sql=f"select 1 from {target} where 1=0")
+            if not probe.success and _RE_TABLE_NOT_FOUND.search(str(probe.error) or ""):
+                mode = "目标表未建"
+                temp_table = _try_build_temp_table(state, executor, target)
+                if temp_table:
+                    mode = "临时表"
 
-        # 合并结果
+        test_sqls = [tc["sql"] for tc in test_cases]
+        if temp_table:
+            test_sqls = [_rewrite_sql_target(s, target, temp_table) for s in test_sqls]
+
+        # 批量执行
+        batch_result = executor.execute_batch(sqls=test_sqls)
+
+        # 临时表清理（无论用例成败）
+        if temp_table:
+            executor.execute(sql=f"drop table if exists {temp_table}")
+
+        # 合并结果 + 三分类（PASS / FAIL / UNVERIFIED）
         merged = _merge_dqc_results(test_cases, batch_result.data)
+        for m in merged:
+            m["status"] = _classify_status(m, target)
         state["dqc_results"] = merged
         state["dqc_execution_skipped"] = False
+        state["dqc_verification_mode"] = mode
 
         # 生成执行报告
-        report = _generate_dqc_execution_report(merged, batch_result.data)
+        report = _generate_dqc_execution_report(
+            merged, batch_result.data, mode=mode, temp_table=temp_table
+        )
         save_artifact(state, "Phase5-DQC执行报告.md", report)
 
         logger.info(
@@ -523,12 +550,18 @@ def _merge_dqc_results(
 def _generate_dqc_execution_report(
     merged: list[dict],
     batch_data: dict,
+    mode: str = "",
+    temp_table: str | None = None,
 ) -> str:
-    """生成 DQC 执行报告 Markdown。"""
+    """生成 DQC 执行报告 Markdown（三分类：PASS / FAIL / UNVERIFIED）。"""
     from datetime import datetime
 
-    passed = batch_data.get("passed", sum(1 for m in merged if m["success"]))
-    failed = batch_data.get("failed", sum(1 for m in merged if not m["success"]))
+    def _status_of(m: dict) -> str:
+        return m.get("status") or ("PASS" if m["success"] else "FAIL")
+
+    passed = sum(1 for m in merged if _status_of(m) == "PASS")
+    failed = sum(1 for m in merged if _status_of(m) == "FAIL")
+    unverified = sum(1 for m in merged if _status_of(m) == "UNVERIFIED")
     total_time_ms = batch_data.get("total_time_ms", 0)
 
     lines = [
@@ -536,14 +569,28 @@ def _generate_dqc_execution_report(
         "",
         f"> 执行时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         f"> 执行耗时：{total_time_ms / 1000:.1f}s",
-        f"> 结果：{passed} PASS / {failed} FAIL",
+        f"> 结果：{passed} PASS / {failed} FAIL / {unverified} UNVERIFIED",
+    ]
+    if mode:
+        lines.append(f"> 验证方式：{mode}")
+    if mode == "临时表" and temp_table:
+        lines.append(
+            f"> **诚实性声明**：目标表未建，Phase4 ETL SELECT 经 CTAS 物化为临时表"
+            f" {temp_table} 后实测（DQC 语义等同，结果未落正式表）；用例执行后临时表已清理"
+        )
+    if unverified:
+        lines.append(
+            "> UNVERIFIED（目标表未建，语义未行使）＝环境性未验证，非质量缺陷；"
+            "目标表建成接入调度后须复测"
+        )
+    lines += [
         "",
         "| # | 规则名称 | 结果 | 耗时 | 备注 |",
         "|---|---------|------|------|------|",
     ]
 
     for i, m in enumerate(merged, 1):
-        status = "PASS" if m["success"] else "FAIL"
+        status = _status_of(m)
         time_str = f"{m['time_ms']}ms"
         note = m.get("error", "") if not m["success"] else ""
         name = m["name"].replace("|", "\\|")
@@ -551,6 +598,102 @@ def _generate_dqc_execution_report(
 
     lines.append("")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# greenfield 临时表验证路径（2026-10-29 UI 首跑实录，用户拍板）
+# ---------------------------------------------------------------------------
+
+# 目标表未建的引擎报错形态（SemanticException [Error 10001]: Table not found 'x'）
+_RE_TABLE_NOT_FOUND = re.compile(r"table\s+not\s+found\s+'?([a-z0-9_]+)'?", re.IGNORECASE)
+
+
+def _temp_table_name(target: str) -> str:
+    """目标表 → 临时表名：`db.tbl` → `tmp_db.tbl`（用户约定的临时库.表名形态）。
+
+    裸表名（无库前缀）无临时库归属，落 tmp__direct 专用库并保持原表名。
+    """
+    if "." in target:
+        db, tbl = target.split(".", 1)
+        return f"tmp_{db}.{tbl}"
+    return f"tmp__direct.{target}"
+
+
+def _extract_etl_select(etl_sql: str) -> str | None:
+    """从 Phase4 ETL SQL 提取目标表的 SELECT 体（供 CTAS 物化临时表）。
+
+    多语句 ETL（DWS+ADS）取 insert 指向目标表的那一段；无匹配返回 None。
+    """
+    for stmt in etl_sql.split(";"):
+        s = stmt.strip()
+        if not s:
+            continue
+        m = re.search(
+            r"insert\s+(?:overwrite\s+(?:table\s+)?|into\s+(?:table\s+)?)"
+            r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*",
+            s,
+            re.IGNORECASE,
+        )
+        if not m:
+            continue
+        rest = s[m.end() :]
+        sel = re.search(r"\bselect\b|\bwith\b", rest, re.IGNORECASE)
+        if sel is None:
+            continue
+        return rest[sel.start() :].strip()
+    return None
+
+
+def _rewrite_sql_target(sql: str, target: str, temp: str) -> str:
+    """DQC 用例改指临时表：qualified 与裸表名单遍交替替换（词边界）。
+
+    单遍是硬约束——两遍替换会让裸名二次命中已替换产物（tmp_db.tbl 内含
+    裸表名）；词边界保证 dws_dept_waybill_daily_x 等近名表不受影响。
+    """
+    bare = target.split(".", 1)[1] if "." in target else target
+    pattern = rf"\b(?:{re.escape(target)}|{re.escape(bare)})\b"
+    return re.sub(pattern, temp, sql)
+
+
+def _classify_status(merged: dict, target: str) -> str:
+    """用例结果三分类：PASS / FAIL（真实缺陷）/ UNVERIFIED（环境性未验证）。
+
+    UNVERIFIED 判据：执行失败且错误为目标表 Table not found（greenfield
+    目标表未建，用例语义无法行使）——与 run10b 限流 18 连死同族的环境性
+    失败，不得记成质量 FAIL 污染仪表盘。
+    """
+    if merged.get("success"):
+        return "PASS"
+    error = str(merged.get("error", ""))
+    bare = target.split(".")[-1] if "." in target else target
+    m = _RE_TABLE_NOT_FOUND.search(error)
+    if m and m.group(1).lower() == bare.lower():
+        return "UNVERIFIED"
+    return "FAIL"
+
+
+def _try_build_temp_table(state: WorkflowState, executor, target: str) -> str | None:
+    """目标表未建时物化临时表：Phase4 SELECT → CTAS tmp_<db>.<tbl>。
+
+    成功返回临时表名；任何一步失败返回 None（调用方落 UNVERIFIED 兜底，
+    不阻塞流程）。建前 drop if exists 保证重跑幂等。
+    """
+    etl = state.get("sql_content", "")
+    select_body = _extract_etl_select(etl)
+    if not select_body:
+        logger.info("临时表物化跳过: Phase4 SQL 未解析出目标表 SELECT 体")
+        return None
+    temp = _temp_table_name(target)
+    drop = executor.execute(sql=f"drop table if exists {temp}")
+    if not drop.success:
+        logger.warning("临时表 drop 失败: %s", str(drop.error)[:200])
+        return None
+    ctas = executor.execute(sql=f"create table {temp} as {select_body}")
+    if not ctas.success:
+        logger.warning("临时表 CTAS 失败（tmp 库权限或引擎拒绝）: %s", str(ctas.error)[:200])
+        return None
+    logger.info("临时表物化成功: %s（DQC 用例改指临时表实测）", temp)
+    return temp
 
 
 # 用例名形态：`-- [类别-子类] 描述`（DQC 模板契约，_parse_dqc_sql 同源）
@@ -609,30 +752,37 @@ def _generate_quality_dashboard(state: WorkflowState, dqc_sql: str) -> str:
     reason = state.get("dqc_execution_reason", "")
 
     rows: list[tuple[str, str, str, str, str]] = []  # (idx, cat, case, result, status)
-    cat_stats: dict[str, list[bool | None]] = {}
+    cat_stats: dict[str, list[str]] = {}  # PASS / FAIL / UNVERIFIED / SKIP
     for i, tc in enumerate(test_cases, 1):
         cat, case = _split_case_name(tc["name"])
         if skipped:
             result_note, status = "-", "⚪ 未执行"
-            cat_stats.setdefault(cat, []).append(None)
+            cat_stats.setdefault(cat, []).append("SKIP")
         else:
             r = by_name.get(tc["name"])
             if r is None:
                 result_note, status = "未执行", "⚪"
-                cat_stats.setdefault(cat, []).append(None)
+                cat_stats.setdefault(cat, []).append("SKIP")
             elif r.get("success"):
                 result_note, status = "PASS", "🟢"
-                cat_stats.setdefault(cat, []).append(True)
+                cat_stats.setdefault(cat, []).append("PASS")
+            elif r.get("status") == "UNVERIFIED":
+                err = str(r.get("error", ""))[:60]
+                result_note, status = f"未验证（{err}）", "⚪ 未验证"
+                cat_stats.setdefault(cat, []).append("UNVERIFIED")
             else:
                 err = str(r.get("error", ""))[:60]
                 result_note, status = f"FAIL（{err}）", "🔴"
-                cat_stats.setdefault(cat, []).append(False)
+                cat_stats.setdefault(cat, []).append("FAIL")
         rows.append((str(i), cat, case, result_note, status))
 
     n_cases = len(test_cases)
     n_cats = len(cat_stats)
+    mode = state.get("dqc_verification_mode", "")
     if skipped:
         exec_note = f"未执行（原因：{reason or '未说明'}）——接入调度后按分区日期实测"
+    elif results and mode:
+        exec_note = f"平台实测（验证方式：{mode}）{datetime.now().strftime('%Y-%m-%d %H:%M')}"
     elif results:
         exec_note = f"平台实测 {datetime.now().strftime('%Y-%m-%d %H:%M')}"
     else:
@@ -656,13 +806,14 @@ def _generate_quality_dashboard(state: WorkflowState, dqc_sql: str) -> str:
         "",
         "## 类别汇总",
         "",
-        "| 类别 | 用例数 | PASS | FAIL |",
-        "|------|--------|------|------|",
+        "| 类别 | 用例数 | PASS | FAIL | UNVERIFIED |",
+        "|------|--------|------|------|------------|",
     ]
-    for cat, flags in cat_stats.items():
-        passed = sum(1 for f in flags if f is True)
-        failed = sum(1 for f in flags if f is False)
-        lines.append(f"| {cat} | {len(flags)} | {passed} | {failed} |")
+    for cat, statuses in cat_stats.items():
+        passed = sum(1 for s in statuses if s == "PASS")
+        failed = sum(1 for s in statuses if s == "FAIL")
+        unverified = sum(1 for s in statuses if s == "UNVERIFIED")
+        lines.append(f"| {cat} | {len(statuses)} | {passed} | {failed} | {unverified} |")
 
     lines += [
         "",
