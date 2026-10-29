@@ -7,7 +7,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 "Seg
   display: flex; flex-direction: column; gap: 4px; }
 .s-logo { font-weight: 700; font-size: 16px; padding: 4px 8px 12px; }
 .s-new { display: block; width: 100%; padding: 8px; border-radius: var(--radius); border: none;
-  background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; margin-bottom: 8px; }
+  background: var(--accent); color: #fff; /* accent 底上的对比白，不随主题变量走 */ font-weight: 600; cursor: pointer; margin-bottom: 8px; }
 .nav-item { display: flex; gap: 8px; align-items: center; padding: 8px; border-radius: var(--radius);
   color: var(--text-dim); cursor: pointer; text-decoration: none; }
 .nav-item.active, .nav-item:hover { background: var(--panel-2); color: var(--text); }
@@ -28,7 +28,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 "Seg
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
 .btn { padding: 6px 14px; border-radius: var(--radius); border: 1px solid var(--border);
   background: var(--panel-2); color: var(--text); cursor: pointer; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; /* 同上：accent 底对比白 */ font-weight: 600; }
 
 .stepper { display: flex; gap: 4px; }
 .step { flex: 1; text-align: center; font-size: 12px; padding: 8px 0; color: var(--text-dim);
