@@ -81,11 +81,12 @@ class TestUICommand:
         args = _get_parser().parse_args(["ui"])
         assert args.command == "ui"
 
-    def test_ui_falls_back_to_gradio_without_dist(self, monkeypatch):
+    def test_ui_falls_back_to_gradio_without_dist(self, monkeypatch, tmp_path):
         """frontend/dist 缺失 → 走 Gradio 兜底（_dev_ui 被调用，返回其退出码）。
 
-        前提：本机不存在 frontend/dist 目录（当前仓库从未构建过前端）。
-        若未来构建了 frontend/dist，本测试会走 FastAPI 分支而失效。
+        环境无关：monkeypatch 把 project_root 指到空 tmp_path，
+        dist/index.html 必不存在，强制走 fallback 分支——
+        即使本机已构建 frontend/dist 也不受影响。
         """
         import importlib
         import types
@@ -93,6 +94,10 @@ class TestUICommand:
         # 注意：cli/__init__.py 把 main 函数 re-export 到包属性上，
         # `from ...cli import main` 拿到的是函数而非模块，须走 sys.modules 取模块本体
         cli_main = importlib.import_module("src.aqueduct.cli.main")
+
+        from src.aqueduct.config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "project_root", tmp_path)
 
         called = {}
 
@@ -111,3 +116,53 @@ class TestUICommand:
         assert called["dev_ui"] is True
         assert called["requirement"] is None
         assert called["output"] is None
+
+    def test_ui_serves_fastapi_with_dist(self, monkeypatch, tmp_path):
+        """frontend/dist 存在 → 走 FastAPI 分支（uvicorn.run 被调用，端口 8000）。
+
+        不碰真端口：uvicorn.run / threading.Timer / webbrowser.open 全部
+        monkeypatch 掉（三者都是 _ui_mode 函数内 import，每次从 sys.modules
+        取模块对象，patch 模块属性即可生效）。
+        """
+        import importlib
+        import types
+
+        cli_main = importlib.import_module("src.aqueduct.cli.main")
+
+        from src.aqueduct.config.settings import get_settings
+
+        dist_dir = tmp_path / "frontend" / "dist"
+        dist_dir.mkdir(parents=True)
+        (dist_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+
+        monkeypatch.setattr(get_settings(), "project_root", tmp_path)
+
+        called = {}
+
+        def fake_run(app, host, port, **kwargs):
+            called["uvicorn"] = True
+            called["host"] = host
+            called["port"] = port
+
+        # 实际调用形式：uvicorn.run(create_app(), host="127.0.0.1", port=8000, log_level="warning")
+        monkeypatch.setattr("uvicorn.run", fake_run)
+
+        class FakeTimer:
+            def __init__(self, interval, fn):
+                called["timer"] = True
+
+            def start(self):
+                pass  # 不真开浏览器
+
+        # threading / webbrowser 是 _ui_mode 函数内 import，patch 模块属性最稳
+        monkeypatch.setattr("threading.Timer", FakeTimer)
+        monkeypatch.setattr(
+            "webbrowser.open", lambda url: called.update(opened=url)
+        )
+
+        args = types.SimpleNamespace(command="ui", verbose=False)
+        code = cli_main._ui_mode(args)
+        assert code == 0
+        assert called.get("uvicorn") is True
+        assert called.get("host") == "127.0.0.1"
+        assert called.get("port") == 8000
