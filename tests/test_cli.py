@@ -71,3 +71,43 @@ class TestCLIParser:
         args = parser.parse_args(["--verbose", "dev", "req.md"])
         assert args.verbose is True
         assert args.command == "dev"
+
+
+class TestUICommand:
+    """aqueduct ui 子命令测试。"""
+
+    def test_ui_subcommand_registered(self):
+        """aqueduct ui 进 subparser（command 识别）。"""
+        args = _get_parser().parse_args(["ui"])
+        assert args.command == "ui"
+
+    def test_ui_falls_back_to_gradio_without_dist(self, monkeypatch):
+        """frontend/dist 缺失 → 走 Gradio 兜底（_dev_ui 被调用，返回其退出码）。
+
+        前提：本机不存在 frontend/dist 目录（当前仓库从未构建过前端）。
+        若未来构建了 frontend/dist，本测试会走 FastAPI 分支而失效。
+        """
+        import importlib
+        import types
+
+        # 注意：cli/__init__.py 把 main 函数 re-export 到包属性上，
+        # `from ...cli import main` 拿到的是函数而非模块，须走 sys.modules 取模块本体
+        cli_main = importlib.import_module("src.aqueduct.cli.main")
+
+        called = {}
+
+        def fake_dev_ui(a):
+            # _dev_ui 直接访问 args.requirement 和 args.output（非 getattr），
+            # 兜底命名空间必须带上这两个属性
+            called["dev_ui"] = True
+            called["requirement"] = getattr(a, "requirement", "<missing>")
+            called["output"] = getattr(a, "output", "<missing>")
+            return 0
+
+        monkeypatch.setattr(cli_main, "_dev_ui", fake_dev_ui)
+        args = types.SimpleNamespace(command="ui", verbose=False)
+        code = cli_main._ui_mode(args)
+        assert code == 0
+        assert called["dev_ui"] is True
+        assert called["requirement"] is None
+        assert called["output"] is None

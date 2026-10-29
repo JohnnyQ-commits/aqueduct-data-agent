@@ -211,6 +211,36 @@ def _dev_ui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ui_mode(args: argparse.Namespace) -> int:
+    """aqueduct ui：新前端（FastAPI 托管 frontend/dist）；未构建时回退 Gradio。"""
+    import types
+
+    try:
+        import uvicorn
+
+        from ..api.main import create_app
+    except ImportError:
+        print("[ERROR] Web UI 需要 FastAPI。请安装: pip install 'aqueduct[webui]'")
+        return 1
+
+    from ..config.settings import get_settings
+
+    dist = get_settings().project_root / "frontend" / "dist"
+    if not (dist / "index.html").exists():
+        print("[WARN] frontend/dist 未构建，回退 Gradio。构建新前端：")
+        print("       cd frontend && npm install && npm run build")
+        return _dev_ui(types.SimpleNamespace(requirement=None, output=None))
+
+    import threading
+    import webbrowser
+
+    url = "http://127.0.0.1:8000"
+    threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    print(f"[INFO] Aqueduct Web UI: {url} (Ctrl+C 停止)")
+    uvicorn.run(create_app(), host="127.0.0.1", port=8000, log_level="warning")
+    return 0
+
+
 def _dev_mode(args: argparse.Namespace) -> int:
     """开发模式：从需求文档到完整交付。"""
     if getattr(args, "ui", False):
@@ -570,6 +600,12 @@ def create_parser() -> argparse.ArgumentParser:
     validate_parser.add_argument("sql_file", help="SQL file path")
     validate_parser.add_argument("--strict", "-s", action="store_true", help="Enable strict mode")
 
+    # ui 命令 — 新前端（FastAPI 托管 frontend/dist，未构建回退 Gradio）
+    subparsers.add_parser(
+        "ui",
+        help="Launch web UI (React frontend; falls back to Gradio if not built)",
+    )
+
     # status 命令
     subparsers.add_parser(
         "status",
@@ -657,6 +693,7 @@ def main() -> int:
 
     commands = {
         "dev": _dev_mode,
+        "ui": _ui_mode,
         "review": _review_mode,
         "change": _change_mode,
         "validate": _validate_sql,

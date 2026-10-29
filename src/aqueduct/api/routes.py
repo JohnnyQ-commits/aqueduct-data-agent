@@ -184,7 +184,7 @@ async def events() -> StreamingResponse:
 
 
 def _safe_run_dir(name: str) -> Path:
-    """解析运行目录并防路径穿越（name 与 file_path 双重校验）。"""
+    """解析运行目录并防穿越（file_path 层校验在 read_artifact）。"""
     out = reg.get_output_dir().resolve()
     run_dir = (out / name).resolve()
     if not run_dir.is_relative_to(out) or not run_dir.is_dir():
@@ -205,7 +205,7 @@ def read_artifact(name: str, file_path: str) -> FileResponse:
 def lineage(name: str) -> LineagePayload:
     """重跑 LineageParser 提取结构化血缘（纯解析、确定性强，历史运行同样可用）。"""
     run_dir = _safe_run_dir(name)
-    sqls = sorted(p for p in run_dir.glob("Phase4-*.sql"))
+    sqls = sorted(run_dir.glob("Phase4-*.sql"))
     if not sqls:
         raise HTTPException(404, "该运行无 ETL SQL 产物，无法生成血缘")
     from ..tools.lineage import LineageParser
