@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from aqueduct.api.main import create_app
+from tests.api.conftest import FakeConfirm, FakeResult
 
 
 @pytest.fixture
@@ -29,6 +30,7 @@ def test_list_merges_live_run_over_history(client, fresh_registry, tmp_path):
     items = resp.json()
     live = [i for i in items if i["current"]]
     assert len(live) == 1 and live[0]["name"] == "需求X"
+    assert len(items) == 1  # 同名历史条目被 live 替换而非并存
     assert live[0]["status"] == "running"
 
 
@@ -65,4 +67,81 @@ def test_create_run_422_no_llm_key(client, fresh_registry, monkeypatch):
 
 def test_create_run_422_empty_body(client):
     resp = client.post("/api/run", json={"requirement": ""})
+    assert resp.status_code == 422
+
+
+def test_current_idle(client, fresh_registry):
+    body = client.get("/api/runs/current").json()
+    assert body == {
+        "exists": False,
+        "status": "idle",
+        "idx": 0,
+        "duration_seconds": None,
+        "requirement": "",
+        "confirm": None,
+        "result": None,
+    }
+
+
+def test_current_waiting_confirm(client, fresh_registry):
+    r = fresh_registry
+    _start(r)
+    r.session.pending_confirm = FakeConfirm(summary="摘要", questions=["Q1", "Q2"])
+    body = client.get("/api/runs/current").json()
+    assert body["status"] == "waiting_confirm"
+    assert body["confirm"] == {"summary": "摘要", "questions": ["Q1", "Q2"]}
+    assert body["requirement"] == "# 需求X\n正文"
+    assert body["duration_seconds"] is not None
+
+
+def test_current_done_freezes_duration(client, fresh_registry):
+    r = fresh_registry
+    _start(r)
+    r.session._alive = False
+    r.session.result = FakeResult(artifacts=["E:/x/output/需求X/Phase3-表结构.sql"])
+    body = client.get("/api/runs/current").json()
+    assert body["status"] == "done"
+    assert body["result"]["artifacts"] == ["Phase3-表结构.sql"]
+    d1 = body["duration_seconds"]
+    body2 = client.get("/api/runs/current").json()
+    assert body2["duration_seconds"] == d1  # finished_at 已冻结
+
+
+def test_current_dead_without_result_synthesizes_error(client, fresh_registry):
+    r = fresh_registry
+    _start(r)
+    r.session._alive = False
+    body = client.get("/api/runs/current").json()
+    assert body["status"] == "failed"
+    assert "未落终态" in body["result"]["errors"][0]
+
+
+def test_confirm_continue_with_answers(client, fresh_registry):
+    r = fresh_registry
+    _start(r)
+    r.session.pending_confirm = FakeConfirm(questions=["Q1"])
+    resp = client.post("/api/confirm", json={"action": "continue", "answers": ["答1"]})
+    assert resp.json() == {"accepted": True}
+    assert r.session.submitted == [("continue", ["答1"])]
+
+
+def test_confirm_skip_maps_to_empty_continue(client, fresh_registry):
+    """skip = 与 600s 超时降级同一引擎语义（空答案继续）。"""
+    r = fresh_registry
+    _start(r)
+    r.session.pending_confirm = FakeConfirm(questions=["Q1"])
+    client.post("/api/confirm", json={"action": "skip", "answers": []})
+    assert r.session.submitted == [("continue", [])]
+
+
+def test_confirm_stale_guard(client, fresh_registry):
+    """无待答请求 → accepted=False（陈旧提交丢弃）。"""
+    r = fresh_registry
+    _start(r)
+    resp = client.post("/api/confirm", json={"action": "continue", "answers": []})
+    assert resp.json() == {"accepted": False}
+
+
+def test_confirm_invalid_action(client):
+    resp = client.post("/api/confirm", json={"action": "explode", "answers": []})
     assert resp.status_code == 422

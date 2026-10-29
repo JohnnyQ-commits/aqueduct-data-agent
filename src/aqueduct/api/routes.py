@@ -10,13 +10,23 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
 from . import registry as reg
-from .schemas import RunAccepted, RunRequest, RunSummary
+from .schemas import (
+    ConfirmAck,
+    ConfirmPayload,
+    ConfirmQuestion,
+    CurrentRun,
+    RunAccepted,
+    RunRequest,
+    RunResult,
+    RunSummary,
+)
 
 router = APIRouter(prefix="/api")
 
@@ -79,3 +89,44 @@ def create_run(payload: RunRequest) -> RunAccepted:
         raise HTTPException(422, "LLM key 未配置：请设置 ANTHROPIC_AUTH_TOKEN 环境变量后重启服务")
     name = reg.registry.start(payload.requirement, payload.name)
     return RunAccepted(name=name)
+
+
+@router.get("/runs/current", response_model=CurrentRun)
+def current_run() -> CurrentRun:
+    r = reg.registry
+    sess = r.session
+    if sess is None:
+        return CurrentRun(exists=False)
+    if sess.result is not None and r.finished_at is None:
+        r.finished_at = time.time()  # 终态耗时冻结
+    duration = None
+    if r.started_at:
+        end = r.finished_at or time.time()
+        duration = round(end - r.started_at, 1)
+    confirm = None
+    if sess.pending_confirm is not None:
+        confirm = ConfirmQuestion(
+            summary=sess.pending_confirm.summary,
+            questions=list(sess.pending_confirm.questions),
+        )
+    result = RunResult(**_result_payload(sess))
+    return CurrentRun(
+        exists=True,
+        status=_status_of(sess),
+        idx=sess.current_idx,
+        duration_seconds=duration,
+        requirement=r.requirement_text,
+        confirm=confirm,
+        result=result,
+    )
+
+
+@router.post("/confirm", response_model=ConfirmAck)
+def confirm(payload: ConfirmPayload) -> ConfirmAck:
+    sess = reg.registry.session
+    if sess is None:
+        return ConfirmAck(accepted=False)
+    if payload.action == "skip":
+        # 与 600s 答题超时降级同一引擎语义：空答案继续
+        return ConfirmAck(accepted=sess.submit("continue", []))
+    return ConfirmAck(accepted=sess.submit(payload.action, payload.answers))
