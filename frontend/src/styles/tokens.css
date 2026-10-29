@@ -1,0 +1,36 @@
+/* 设计 token：深色默认（GitHub Dark 系），body.light 整块覆盖切浅色。
+   全部颜色只在这里出现一次——主题切换 = 切 class，组件零改动。 */
+:root {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --panel-2: #1c2129;
+  --border: #30363d;
+  --text: #e6edf3;
+  --text-dim: #8b949e;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --err: #f85149;
+  --radius: 8px;
+  --sidebar-w: 224px;
+  --content-w: 1200px;
+  --sql-kw: #ff7b72;
+  --sql-str: #a5d6ff;
+  --sql-cm: #8b949e;
+}
+
+body.light {
+  --bg: #ffffff;
+  --panel: #f6f8fa;
+  --panel-2: #ffffff;
+  --border: #d0d7de;
+  --text: #1f2328;
+  --text-dim: #656d76;
+  --accent: #0969da;
+  --ok: #1a7f37;
+  --warn: #9a6700;
+  --err: #cf222e;
+  --sql-kw: #cf222e;
+  --sql-str: #0a3069;
+  --sql-cm: #6e7781;
+}

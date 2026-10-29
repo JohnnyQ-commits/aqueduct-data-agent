@@ -1,0 +1,51 @@
+export type RunStatus =
+  | "waiting_confirm"
+  | "running"
+  | "completed"
+  | "failed"
+  | "halted"
+  | "idle"
+  | "done";
+
+export interface RunSummary {
+  name: string;
+  status: RunStatus;
+  created_at: string;
+  artifact_count: number;
+  artifacts: string[];
+  current: boolean;
+}
+
+export interface ConfirmInfo {
+  summary: string;
+  questions: string[];
+}
+
+export interface RunResult {
+  success: boolean;
+  halted: boolean;
+  errors: string[];
+  degradations: string[];
+  artifacts: string[];
+}
+
+export interface CurrentRun {
+  exists: boolean;
+  status: RunStatus;
+  idx: number;
+  duration_seconds: number | null;
+  requirement: string;
+  confirm: ConfirmInfo | null;
+  result: RunResult | null;
+}
+
+export interface LineageField {
+  target_field: string;
+  sources: { table: string; field: string }[];
+}
+
+export interface LineagePayload {
+  target_table: string;
+  source_tables: string[];
+  field_lineage: LineageField[];
+}
