@@ -50,3 +50,13 @@ repos:
         args: [--fix, --config, .markdownlint.json]
         files: \.md$
         exclude: ^(\.claude/|docs/changelog/)
+
+  # Frontend lint (oxlint - scaffold's actual linter)
+  - repo: local
+    hooks:
+      - id: frontend-lint
+        name: frontend oxlint
+        entry: bash -c 'cd frontend && npx oxlint src'
+        language: system
+        files: ^frontend/src/.*\.(ts|tsx)$
+        pass_filenames: false
