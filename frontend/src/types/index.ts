@@ -31,6 +31,7 @@ export interface RunResult {
 
 export interface CurrentRun {
   exists: boolean;
+  name: string;
   status: RunStatus;
   idx: number;
   duration_seconds: number | null;

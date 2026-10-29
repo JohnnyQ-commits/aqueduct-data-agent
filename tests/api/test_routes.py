@@ -74,6 +74,7 @@ def test_current_idle(client, fresh_registry):
     body = client.get("/api/runs/current").json()
     assert body == {
         "exists": False,
+        "name": "",
         "status": "idle",
         "idx": 0,
         "duration_seconds": None,
@@ -89,6 +90,7 @@ def test_current_waiting_confirm(client, fresh_registry):
     r.session.pending_confirm = FakeConfirm(summary="摘要", questions=["Q1", "Q2"])
     body = client.get("/api/runs/current").json()
     assert body["status"] == "waiting_confirm"
+    assert body["name"] == "需求X"
     assert body["confirm"] == {"summary": "摘要", "questions": ["Q1", "Q2"]}
     assert body["requirement"] == "# 需求X\n正文"
     assert body["duration_seconds"] is not None
@@ -157,7 +159,9 @@ def test_artifact_read_ok(client, fresh_registry, tmp_path):
 
 
 def test_artifact_path_traversal_blocked(client, fresh_registry):
-    resp = client.get("/api/runs/run1/artifacts/../../pyproject.toml")
+    # .. 必须百分号编码：httpx 测试客户端会做点段归一化，裸 .. 到不了端点
+    # （归一化后路由不匹配 → 命中 SPA 回落返回 200，防护逻辑根本没被执行）
+    resp = client.get("/api/runs/run1/artifacts/%2e%2e/%2e%2e/pyproject.toml")
     assert resp.status_code == 404
 
 

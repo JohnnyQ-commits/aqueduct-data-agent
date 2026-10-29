@@ -117,6 +117,7 @@ def current_run() -> CurrentRun:
     result = RunResult(**_result_payload(sess))
     return CurrentRun(
         exists=True,
+        name=r.run_name,
         status=_status_of(sess),
         idx=sess.current_idx,
         duration_seconds=duration,

@@ -38,6 +38,7 @@ class RunResult(BaseModel):
 
 class CurrentRun(BaseModel):
     exists: bool
+    name: str = ""  # 当前运行的运行名（前端详情页用它判断 live vs 历史）
     status: str = "idle"  # idle | running | waiting_confirm | done | failed | halted
     idx: int = 0
     duration_seconds: float | None = None
