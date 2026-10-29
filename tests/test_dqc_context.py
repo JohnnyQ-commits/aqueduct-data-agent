@@ -125,3 +125,45 @@ class TestDqcNodeRequirementContext:
         assert "业务逻辑反证" in prompt
         assert "zz_req_marker" in prompt
         assert "zz_design_marker" in prompt
+
+
+class TestDqcDialectConstraints:
+    """DQC 生成端方言硬约束（run14 实录 2026-10-29：波动监控 4 例标量子查询
+    死 hive ParseException in expression specification，run12R 的 count_if
+    同因——DQC SQL 不经过 validator，只能在生成端禁用）。
+
+    两模板禁止项区必须含两条方言禁令：
+    - 禁 count_if → sum(case when <条件> then 1 else 0 end)
+    - 禁 SELECT 输出列表标量子查询 → 环比对比用 LEFT JOIN 派生表下沉
+    """
+
+    def _prompt(self, mode: str) -> str:
+        state = _make_state()
+        if mode == "category":
+            return build_dqc_category_prompt(state, _CATEGORY)  # type: ignore[arg-type]
+        skill = DQCQualitySkill()
+        context = SkillContext(
+            input={
+                "ddl_content": _DDL,
+                "sql_content": _SQL,
+                "domain_context": "",
+                "requirement_summary": _REQ,
+                "design_scheme": _DESIGN,
+            },
+            state={},
+        )
+        result = skill.execute(context)
+        assert result.success
+        return result.data["prompt"]
+
+    def test_category_prompt_has_dialect_constraints(self):
+        prompt = self._prompt("category")
+        assert "count_if" in prompt
+        assert "标量子查询" in prompt
+        assert "LEFT JOIN" in prompt
+
+    def test_full_prompt_has_dialect_constraints(self):
+        prompt = self._prompt("full")
+        assert "count_if" in prompt
+        assert "标量子查询" in prompt
+        assert "LEFT JOIN" in prompt

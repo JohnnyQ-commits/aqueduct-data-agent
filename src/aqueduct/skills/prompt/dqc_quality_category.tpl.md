@@ -39,6 +39,11 @@ select ...
 - 每个测试可独立执行，不依赖其他测试、不依赖外部参数（除 `${bizdate}` 等标准变量）
 - 不使用硬编码的绝对值做判定，用相对值或范围
 
+## 方言硬约束（平台 Hive，违反试跑必报 ParseException）
+
+- 🚫 禁止使用 `count_if` 函数 —— 替代写法：`sum(case when <条件> then 1 else 0 end)`
+- 🚫 禁止在 SELECT 输出列表写标量子查询 `(select ...)` —— 跨期/跨表对比改用 LEFT JOIN 派生表：子查询聚合下沉为派生表后 `left join (select 键, 聚合 from ... group by 键) t on 主表.键 = t.键`
+
 ## 示例（仅参考格式，测试对象以上方输入为准）
 
 $category_example

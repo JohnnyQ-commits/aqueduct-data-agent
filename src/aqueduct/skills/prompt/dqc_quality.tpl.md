@@ -67,6 +67,8 @@ select ...
 🚫 **禁止遗漏边界条件** —— 极值、空字符串、特殊字符  
 🚫 **禁止测试用例中没有注释说明** —— 每个测试必须有分类、名称、预期  
 🚫 **禁止使用硬编码的绝对值** —— 用相对值或范围（如波动率）
+🚫 **禁止使用 count_if 函数** —— 平台 Hive 不支持（试跑必报 ParseException），替代写法：`sum(case when <条件> then 1 else 0 end)`
+🚫 **禁止在 SELECT 输出列表写标量子查询** —— `(select ...)` 出现在输出列表平台 Hive 必报 ParseException in expression specification；跨期/跨表对比改用 LEFT JOIN 派生表：子查询聚合下沉为派生表后 `left join (select 键, 聚合 from ... group by 键) t on 主表.键 = t.键`
 
 ---
 
