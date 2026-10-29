@@ -688,7 +688,26 @@ def _try_build_temp_table(state: WorkflowState, executor, target: str) -> str | 
     if not drop.success:
         logger.warning("临时表 drop 失败: %s", str(drop.error)[:200])
         return None
-    ctas = executor.execute(sql=f"create table {temp} as {select_body}")
+    # 哨兵替换对齐试跑通道（两段式，先带引号再裸占位补引号）——${bizdate}
+    # 不替换 CTAS 直接编译死（生产实证第二轮）
+    from .sql import _RE_SCHED_PARAM, _RE_SCHED_PARAM_QUOTED, _TRIAL_PARAM_SENTINEL
+
+    select_body = _RE_SCHED_PARAM_QUOTED.sub(f"'{_TRIAL_PARAM_SENTINEL}'", select_body)
+    select_body = _RE_SCHED_PARAM.sub(f"'{_TRIAL_PARAM_SENTINEL}'", select_body)
+    # 分区列物化：目标表按 inc_day 分区而 SELECT 体不含分区列（insert partition
+    # 子句提供），DQC 用例全带 where inc_day 过滤——缺列 20 例全死 10004
+    # （生产实证第二轮）。包一层派生表补 inc_day 哨兵列，与 _finalize_dqc_stmt
+    # 同一哨兵值保证用例过滤能命中；SELECT 体自带 inc_day 输出时重复列致
+    # CTAS 失败 → UNVERIFIED 兜底，不静默造假
+    # 120 attempts = 10 分钟（探查通道同款）：大表 CTAS 超 5 分钟默认轮询
+    # （生产实证 run12 8800 万行 FULL OUTER JOIN 336.9s 撞默认上限）
+    ctas = executor.execute(
+        sql=(
+            f"create table {temp} as select *, '{_TRIAL_PARAM_SENTINEL}' as inc_day "
+            f"from ({select_body}) aq_ctas_src"
+        ),
+        wait_attempts=120,
+    )
     if not ctas.success:
         logger.warning("临时表 CTAS 失败（tmp 库权限或引擎拒绝）: %s", str(ctas.error)[:200])
         return None
