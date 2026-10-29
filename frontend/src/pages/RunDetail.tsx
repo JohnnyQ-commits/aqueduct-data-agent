@@ -44,7 +44,11 @@ export default function RunDetail() {
   const open = async (file: string) => {
     setSelected(file);
     setContent(null);
-    setContent(await api.artifact(decoded, file));
+    try {
+      setContent(await api.artifact(decoded, file));
+    } catch (err) {
+      setContent(`文件加载失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   return (

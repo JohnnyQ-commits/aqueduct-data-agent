@@ -158,11 +158,15 @@ def test_artifact_read_ok(client, fresh_registry, tmp_path):
     assert "CREATE TABLE" in resp.text
 
 
-def test_artifact_path_traversal_blocked(client, fresh_registry):
+def test_artifact_path_traversal_blocked(client, fresh_registry, tmp_path):
+    # 必须先建 run1 目录：否则 _safe_run_dir 的 run 级检查先 404，
+    # 文件级穿越防护（target.is_relative_to）得不到覆盖
+    (tmp_path / "run1").mkdir()
     # .. 必须百分号编码：httpx 测试客户端会做点段归一化，裸 .. 到不了端点
     # （归一化后路由不匹配 → 命中 SPA 回落返回 200，防护逻辑根本没被执行）
     resp = client.get("/api/runs/run1/artifacts/%2e%2e/%2e%2e/pyproject.toml")
     assert resp.status_code == 404
+    assert "artifact not found" in resp.json()["detail"]  # 文件级 404，非 run 级
 
 
 def test_artifact_missing(client, fresh_registry, tmp_path):
