@@ -226,6 +226,18 @@ class Settings(BaseSettings):
         ),
     )
 
+    llm_cli_effort_by_task: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "CLI 后端 effort 按任务分档覆盖（去模板化 P2），JSON 映射 "
+            "task_type → 档位（low / high / max）："
+            'AQUEDUCT_LLM_CLI_EFFORT_BY_TASK=\'{"design_ddl": "high"}\'。'
+            "重判断任务（design_ddl/sql_gen）与轻量任务共用全局单值只能齐涨齐跌；"
+            "budget_tokens 大 prompt 被网关忽略，effort 是唯一通道。"
+            "未列出的任务回退 llm_cli_effort 全局单值；空默认行为与全局单值一致。"
+        ),
+    )
+
     llm_thinking_budget_tokens: int = Field(
         default=0,
         description=(
@@ -404,6 +416,20 @@ class Settings(BaseSettings):
     def thinking_budget_for(self, task_type: str) -> int:
         """PERF-8: 解析任务的思考预算——按任务分档覆盖优先，未列出回退全局单值。"""
         return self.llm_thinking_budget_by_task.get(task_type, self.llm_thinking_budget_tokens)
+
+    def cli_effort_for(self, task_type: str) -> str:
+        """去模板化 P2: 解析任务的 CLI effort 档位——任务覆盖 > 全局回退。
+
+        仅认 low / high / max（medium 档网关 400，见网关三硬结论），
+        非法值（含大小写变体）视为未配置——宁可不发参数也不发会被
+        网关拒收的档位。
+        """
+        valid = {"low", "high", "max"}
+        task_effort = self.llm_cli_effort_by_task.get(task_type, "").strip().lower()
+        if task_effort in valid:
+            return task_effort
+        global_effort = (self.llm_cli_effort or "").strip().lower()
+        return global_effort if global_effort in valid else ""
 
 
 @lru_cache(maxsize=1)

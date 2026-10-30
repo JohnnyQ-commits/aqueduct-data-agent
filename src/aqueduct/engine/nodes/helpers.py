@@ -48,7 +48,9 @@ RE_NETWORK_TRANSIENT = re.compile(
 NETWORK_RETRY_DELAYS = (3.0, 6.0)  # 网络瞬时错误重试间隔（秒），首跑后最多 2 次
 
 
-def chat_with_network_retry(llm, messages, max_tokens: int, thinking_budget, log_ctx: str):
+def chat_with_network_retry(
+    llm, messages, max_tokens: int, thinking_budget, log_ctx: str, effort: str = ""
+):
     """带网络瞬时错误小步重试的单次 LLM 调用。
 
     与试跑（sql.py _auto_trial_run）同款策略：错误串命中 RE_NETWORK_TRANSIENT
@@ -56,7 +58,10 @@ def chat_with_network_retry(llm, messages, max_tokens: int, thinking_budget, log
     """
     for retry in range(len(NETWORK_RETRY_DELAYS) + 1):
         try:
-            return llm.chat(messages, max_tokens=max_tokens, thinking_budget=thinking_budget)
+            kwargs = {"max_tokens": max_tokens, "thinking_budget": thinking_budget}
+            if effort:
+                kwargs["effort"] = effort
+            return llm.chat(messages, **kwargs)
         except Exception as e:
             if retry < len(NETWORK_RETRY_DELAYS) and RE_NETWORK_TRANSIENT.search(str(e)):
                 delay = NETWORK_RETRY_DELAYS[retry]
@@ -169,6 +174,9 @@ def call_llm(state: WorkflowState, task_type: str, prompt: str) -> str:
 
     thinking_budget = get_settings().thinking_budget_for(task_type)
 
+    # 去模板化 P2: effort 按任务分档（任务覆盖 > 全局回退），空串不发参数
+    cli_effort = get_settings().cli_effort_for(task_type)
+
     logger.info(
         "[task=%s] LLM 调用开始: task_type=%s, model=%s, prompt=%d 字符",
         req_name,
@@ -191,6 +199,7 @@ def call_llm(state: WorkflowState, task_type: str, prompt: str) -> str:
                 max_tokens=32768,
                 thinking_budget=thinking_budget,
                 log_ctx=f"[task={req_name}] LLM 调用:",
+                effort=cli_effort,
             )
             elapsed = time.time() - start_time
             last_content = response.content

@@ -516,9 +516,12 @@ class ClaudeLLM(BaseLLM):
                 claude_cmd = self._claude_cli_path or "claude"
                 # --effort 档位：始终思考的模型网关拒绝 thinking-off 且思考预算
                 # 在大 prompt 下被网关忽略，--effort 是唯一服务端限思考通道；
-                # 未配置时不下发参数（官方 CLI 行为不变）
+                # 去模板化 P2: 任务级 kwarg（call_llm 按 cli_effort_for 解析）优先，
+                # 未传回退全局单值；两者皆空不下发参数（官方 CLI 行为不变）
                 cli_args = [claude_cmd, "-p", "--bare"]
-                cli_effort = (get_settings().llm_cli_effort or "").strip()
+                cli_effort = str(kwargs.pop("effort", "") or "").strip().lower()
+                if not cli_effort:
+                    cli_effort = (get_settings().llm_cli_effort or "").strip()
                 if cli_effort:
                     cli_args += ["--effort", cli_effort]
 
