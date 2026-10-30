@@ -147,6 +147,8 @@ def node_design(state: WorkflowState) -> WorkflowState:
             input={
                 "requirement_doc": state.get("requirement", ""),
                 "domain_context": state.get("domain_context", ""),
+                # 去模板化 P1: 探查实证喂给设计节点——口径/量级以实测为准
+                "table_profiles": state.get("table_profiles", {}),
             },
             state=state,
         )

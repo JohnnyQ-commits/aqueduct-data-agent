@@ -75,6 +75,9 @@ def node_sql(state: WorkflowState) -> WorkflowState:
                     # 真实源表结构（MCP 查询，Phase 1 写入 state）——
                     # SQL 字段引用以此为准，不再依赖摘要转述
                     "table_schemas": state.get("table_schemas", {}),
+                    # 去模板化 P1: 探查实证（行数/枚举/唯一性实测）——
+                    # 量级感知与口径判断的依据
+                    "table_profiles": state.get("table_profiles", {}),
                 },
                 state=state,
             )

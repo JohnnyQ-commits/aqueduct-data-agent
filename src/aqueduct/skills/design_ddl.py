@@ -91,11 +91,19 @@ class DesignDDLSkill(BaseSkill):
         )
         target_table = _resolve_target_table(context)
 
+        # 数据探查实证（去模板化 P1：Phase 1 确定性实查，失败/无能力时为空）
+        table_profiles = inp.get("table_profiles") or context.state.get("table_profiles", {})
+        if isinstance(table_profiles, dict) and table_profiles:
+            table_profiles_text = "\n\n".join(table_profiles.values())
+        else:
+            table_profiles_text = "未探查（平台无 sql_execute 能力或探查失败）"
+
         # 加载合并 Prompt 模板
         prompt = self.load_prompt_template(
             requirement_doc=requirement_doc,
             requirement_summary=requirement_summary,
             domain_context=context.state.get("domain_context", ""),
+            table_profiles=table_profiles_text,
             target_table=target_table,
         )
 
