@@ -15,6 +15,7 @@ import 门禁实现，不复制逻辑——门禁改了，评估口径自动跟�
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -158,6 +159,8 @@ class CaseScore:
     # （lint→规范 / 试跑→试跑 确定性归属；LLM 发现按审查章节头归属；
     # 无维度信息的发现归「综合」；审查未跑为空 dict）
     review_by_dimension: dict[str, dict[str, int]] = field(default_factory=dict)
+    # 去模板化 P-rubric：设计方案个性化质量度量（观察项，不门禁）
+    design_quality: dict = field(default_factory=dict)
 
     @property
     def review_summary(self) -> str:
@@ -181,6 +184,48 @@ def _trial_enabled() -> bool:
     from .config.settings import get_settings
 
     return get_settings().execution_enabled is True
+
+
+# 去模板化 P-rubric: 设计方案个性化质量的机器可数痕迹。
+# 刻意只认确定性实查的措辞（实测/探查/枚举/唯一性/行数）——
+# 「详略得当」「个性化」这类主观词机器数不了，也不该数。
+_EVIDENCE_MARKERS = ("实测", "探查", "枚举", "唯一", "行数", "distinct=")
+
+
+def design_quality_metrics(design_md: str, required_keywords: list[str] | None = None) -> dict:
+    """设计方案个性化质量度量（观察项，不门禁——先建 before 基线再收账）。
+
+    三个机器可数维度：
+    - evidence_refs：实证引用数——含确定性实查痕迹的行数（去重按行）
+    - decision_points：关键决策点数——「方案确认」节决策表格行（扣表头）
+      + 全文「待确认」标记数
+    - keyword_coverage：需求关键词覆盖率 {"covered": n, "total": k}
+    """
+    lines = design_md.splitlines()
+    evidence_refs = sum(1 for ln in lines if any(m in ln for m in _EVIDENCE_MARKERS))
+
+    in_decision_section = False
+    table_rows = 0
+    for ln in lines:
+        if re.match(r"^#{1,6}\s", ln):
+            in_decision_section = "方案确认" in ln or "决策点" in ln
+            continue
+        if (
+            in_decision_section
+            and re.match(r"^\s*\|", ln)
+            and not re.match(r"^\s*\|[\s:|-]+\|?\s*$", ln)
+        ):
+            table_rows += 1
+    decision_points = max(table_rows - 1, 0)  # -1 扣表头行
+    decision_points += design_md.count("待确认")
+
+    kws = list(required_keywords or [])
+    covered = sum(1 for k in kws if k in design_md)
+    return {
+        "evidence_refs": evidence_refs,
+        "decision_points": decision_points,
+        "keyword_coverage": {"covered": covered, "total": len(kws)},
+    }
 
 
 def load_manifest(path: Path | str) -> list[EvalCase]:
@@ -353,6 +398,15 @@ def score_case(
         )
     )
 
+    # 去模板化 P-rubric: 设计方案个性化质量度量（观察项，不门禁）
+    design_quality: dict = {}
+    design_md_path = output_dir / "Phase2-设计方案.md"
+    if design_md_path.exists():
+        design_quality = design_quality_metrics(
+            design_md_path.read_text(encoding="utf-8"),
+            case.required_keywords.get("Phase2-设计方案.md"),
+        )
+
     return CaseScore(
         case=case,
         checks=checks,
@@ -363,6 +417,7 @@ def score_case(
         review_warning=review_warning,
         review_confirmations=review_confirmations,
         review_by_dimension=review_by_dimension,
+        design_quality=design_quality,
     )
 
 
@@ -402,6 +457,16 @@ def render_scorecard(scores: list[CaseScore], date: str) -> str:
             f"- 审查发现：{s.review_summary}"
             + (f"（修复轮数 {s.fix_iterations}）" if s.fix_iterations else ""),
             "- 管道遗留错误：" + ("；".join(s.errors) if s.errors else "无"),
+        ]
+        # 去模板化 P-rubric: 设计质量观察行（无 Phase2 度量不渲染空壳）
+        if s.design_quality:
+            q = s.design_quality
+            cov = q["keyword_coverage"]
+            lines.append(
+                f"- 设计质量：实证引用{q['evidence_refs']} · 决策点{q['decision_points']}"
+                f" · 关键词覆盖{cov['covered']}/{cov['total']}"
+            )
+        lines += [
             "",
             "| 检查 | 结果 | 说明 |",
             "|---|---|---|",

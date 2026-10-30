@@ -20,6 +20,7 @@ import pytest
 
 from src.aqueduct.evals import (
     EvalCase,
+    design_quality_metrics,
     load_manifest,
     render_scorecard,
     run_evals,
@@ -924,3 +925,87 @@ class TestRealManifest:
         manifest_dir = _REPO_ROOT / "evals"
         for case in self._load():
             assert (manifest_dir / case.requirement).exists(), case.name
+
+
+# ------------------------------------------------- design_quality_metrics --
+
+
+class TestDesignQualityRubric:
+    """设计方案个性化质量度量（去模板化 P-rubric）——观察不门禁。
+
+    查实质不查 shape：三个机器可数维度——
+    - evidence_refs：实证引用（实测/探查/枚举/唯一性/行数等确定性实查痕迹行数）
+    - decision_points：关键决策点（方案确认节表格行 + 待确认标记）
+    - keyword_coverage：需求关键词在方案中的覆盖率
+    目的：先建 before 基线，P1 喂料/P2 effort 的效果用它收账。
+    """
+
+    DESIGN_WITH_EVIDENCE = (
+        "# Phase 2 — 设计方案：订单日统计\n\n"
+        "## 1. 取数逻辑说明\n"
+        "- status 枚举实测=['1','2','3']（探查实证）\n"
+        "- 源表分区行数实测 88000000\n"
+        "- order_id 唯一性：distinct=2（< 行数，存在重复）\n\n"
+        "## 5. 方案确认 — 关键决策点清单\n\n"
+        "| # | 决策点 | 方案 |\n"
+        "|---|---|---|\n"
+        "| 1 | 目标表粒度 | 城市 × 日 |\n"
+        "| 2 | 更新策略 | 分区覆盖写 |\n"
+        "| 3 | 源表取舍 | 仅 dwd_order_info_di |\n\n"
+        "调度粒度待确认。"
+    )
+
+    def test_counts_evidence_refs(self) -> None:
+        m = design_quality_metrics(self.DESIGN_WITH_EVIDENCE)
+        assert m["evidence_refs"] == 3
+
+    def test_counts_decision_points_from_table_and_flags(self) -> None:
+        m = design_quality_metrics(self.DESIGN_WITH_EVIDENCE)
+        assert m["decision_points"] == 4  # 3 表格行 + 1 待确认标记
+
+    def test_keyword_coverage_fraction(self) -> None:
+        m = design_quality_metrics("统计每日各城市订单数量，含城市名", ["城市", "订单", "缺失词"])
+        assert m["keyword_coverage"] == {"covered": 2, "total": 3}
+
+    def test_no_keywords_zero_total(self) -> None:
+        m = design_quality_metrics("方案正文")
+        assert m["keyword_coverage"] == {"covered": 0, "total": 0}
+
+    def test_score_case_attaches_metrics(self, tmp_path: Path) -> None:
+        """产物目录有 Phase2-设计方案.md 时记进 CaseScore（观察字段，不影响门禁）。"""
+        out = tmp_path / "out"
+        _write_good_artifacts(out)
+        _write(out / "Phase2-设计方案.md", self.DESIGN_WITH_EVIDENCE)
+        case = _make_case(
+            required_keywords={
+                "Phase3-表结构.sql": ["order_count"],
+                "Phase2-设计方案.md": ["城市"],
+            }
+        )
+        score = score_case(case, out, _good_state())
+        assert score.design_quality["evidence_refs"] == 3
+        assert score.design_quality["keyword_coverage"]["total"] == 1
+
+    def test_score_case_without_phase2_empty(self, tmp_path: Path) -> None:
+        out = tmp_path / "out"
+        _write_good_artifacts(out)
+        (out / "Phase2-设计方案.md").unlink()
+        score = score_case(_make_case(), out, _good_state())
+        assert score.design_quality == {}
+
+    def test_scorecard_renders_design_quality(self, tmp_path: Path) -> None:
+        out = tmp_path / "out"
+        _write_good_artifacts(out)
+        _write(out / "Phase2-设计方案.md", self.DESIGN_WITH_EVIDENCE)
+        score = score_case(_make_case(), out, _good_state())
+        card = render_scorecard([score], "2026-10-30")
+        assert "实证引用3" in card
+        assert "决策点4" in card
+
+    def test_metrics_do_not_gate(self, tmp_path: Path) -> None:
+        """零实证的模板化方案不被判 fail——rubric 是观察项，先建基线。"""
+        out = tmp_path / "out"
+        _write_good_artifacts(out)
+        case = _make_case()
+        score = score_case(case, out, _good_state())
+        assert score.passed  # 原有 Phase2 文件零实证仍 PASS
