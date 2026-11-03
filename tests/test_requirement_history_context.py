@@ -88,8 +88,8 @@ def _run_requirement(state, history_ctx: str, domain_ctx: str):
     def fake_llm(state, task_type, prompt):
         return (
             "## 需求理解摘要\n\n| 目标表 | dm.t |\n\n### 待确认问题\n无\n\n"
-            "## 设计方案\n\n### 取数逻辑\nx\n\n### 字段映射\n| a | b | c |\n\n"
-            "### 上下游依赖\nx\n"
+            "## 设计方案\n\n### 取数逻辑\nx（inc_day 分区过滤）\n\n### 字段映射\n| 目标字段 | 源字段 | 转换逻辑 |\n\n"
+            "### 上下游依赖\nx（更新策略待确认）\n"
         )
 
     def fake_save(st, filename, content):

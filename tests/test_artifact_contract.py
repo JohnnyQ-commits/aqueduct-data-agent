@@ -70,6 +70,7 @@ VALID_PHASE2_OPT4 = """## 取数逻辑
 ## 上下游依赖
 
 - 上游: dwd.order_detail
+- 更新策略（待确认）: 分区覆盖写
 """
 
 # Design.md 章节要求（report.py _assemble_design_doc 本地拼装 + 契约校验，
@@ -156,9 +157,9 @@ class TestValidateStructure:
         assert validate_structure("Phase2-设计方案.md", VALID_PHASE2_OPT4) == []
 
     def test_phase2_v5_single_heading_intercepted(self):
-        """v5 实际缺陷样本：仅有 '## 设计方案' 单标题，三个必需小节全缺。"""
+        """v5 实际缺陷样本：仅有 '## 设计方案' 单标题，三条实质不变量全缺。"""
         missing = validate_structure("Phase2-设计方案.md", "## 设计方案\n\n文本内容。")
-        assert missing == ["取数逻辑", "字段映射", "上下游依赖"]
+        assert missing == ["字段映射表", "取数实质", "决策点"]
 
     def test_valid_design_doc_passes(self):
         """模板要求的 Design.md 五章节齐全 → 无缺失。"""
@@ -197,6 +198,69 @@ class TestValidateStructure:
         assert validate_structure("Phase2-设计方案.md", "   \n") == []
 
 
+# 去模板化 P4 实录素材（after-batch1b）：个性化文档无模板小节框架，
+# 但实质齐备——字段映射表/分区过滤与数据来源/决策点清单。
+PERSONALIZED_PHASE2 = """## 设计方案（按本需求定制结构）
+
+本需求核心难点：明细层 waybill_no 为 array 可能一单多行，先按 inner_order_no 去重再聚合。
+
+- 数据来源：dw_demo.dwd_order_info_di（inc_day = '${bizdate}' 分区过滤）；维表当日快照
+- 安全纪律：无 SELECT *、JOIN 显式 ON
+
+| 目标字段 | 源字段 | 转换逻辑 |
+|----------|--------|----------|
+| order_count | o.inner_order_no | 去重后 COUNT(DISTINCT) |
+| gmv | 待业务确认 | 确认前落 NULL |
+
+**方案确认 — 关键决策点**
+
+| # | 决策点 | 方案 |
+|---|---|---|
+| 1 | 粒度 | 订单 × 日 |
+| 2 | 更新策略 | 分区覆盖写 |
+
+调度依赖上游两表分区就绪；重跑幂等。
+"""
+
+
+class TestPhase2SubstanceContract:
+    """P4：Phase2 门禁查实质不查 shape（去模板化第四刀）。
+
+    after-batch1b 实录：实质最丰富的方案（实证引用 5/决策点 16）因缺
+    「取数逻辑/字段映射/上下游依赖」标题被判 fail，定向重生成还修不回——
+    门禁在惩罚个性化。改为三条实质不变量：
+    - 字段映射表：含「目标字段」列头的表格（逐字段映射是文档的硬核心）
+    - 取数实质：分区过滤信号 ×（来源/源表/join）信号同时在场
+    - 决策点：决策点/待确认/方案确认至少出现一处
+    章节组织放开；模板仍建议结构，但门禁不再强制标题。
+    """
+
+    def test_personalized_doc_without_template_headings_passes(self):
+        """个性化结构 + 实质齐备 → 通过（旧契约判 fail 的样本）。"""
+        assert validate_structure("Phase2-设计方案.md", PERSONALIZED_PHASE2) == []
+
+    def test_shape_without_substance_fails_mapping(self):
+        """有标题无实质：字段映射标题下无映射表 → 报缺失（旧契约放行的漏网）。"""
+        doc = "### 取数逻辑\n文本\n\n### 字段映射\n见下文\n\n### 上下游依赖\n无"
+        missing = validate_structure("Phase2-设计方案.md", doc)
+        assert "字段映射表" in missing
+        assert "决策点" in missing
+
+    def test_substance_free_doc_reports_all_three(self):
+        """v5 缺陷样本（单标题空文档）→ 三条实质不变量全缺。"""
+        missing = validate_structure("Phase2-设计方案.md", "## 设计方案\n\n文本内容。")
+        assert missing == ["字段映射表", "取数实质", "决策点"]
+
+    def test_partition_alone_not_enough_for_data_logic(self):
+        """只提分区不提来源 → 取数实质缺失（两信号缺一不可）。"""
+        doc = (
+            "## 设计方案\n\n按 inc_day 分区处理。\n\n"
+            "| 目标字段 | 源字段 | 转换逻辑 |\n|---|---|---|\n| a | b | c |\n\n"
+            "决策点：粒度待确认。"
+        )
+        assert "取数实质" in validate_structure("Phase2-设计方案.md", doc)
+
+
 class TestEnsureStructure:
     """ensure_structure：校验 → 1 次定向重生成 → 仍缺横幅降级。"""
 
@@ -225,8 +289,8 @@ class TestEnsureStructure:
         content, missing = ensure_structure("Phase2-设计方案.md", bad, regenerate)
         assert missing == []
         assert content == VALID_PHASE2_OPT5
-        # 重生成回调收到的是缺章清单
-        assert calls == [["取数逻辑", "字段映射", "上下游依赖"]]
+        # 重生成回调收到的是缺失不变量清单
+        assert calls == [["字段映射表", "取数实质", "决策点"]]
 
     def test_still_missing_degrades_with_banner(self):
         """重生成后仍缺 → 内容头部加横幅降级，缺失清单返回（不死管道）。"""
@@ -237,9 +301,9 @@ class TestEnsureStructure:
             return worse
 
         content, missing = ensure_structure("Phase2-设计方案.md", bad, regenerate)
-        assert missing == ["取数逻辑", "字段映射", "上下游依赖"]
+        assert missing == ["字段映射表", "取数实质", "决策点"]
         assert content.startswith("> ⚠️")
-        assert "取数逻辑" in content.splitlines()[0]
+        assert "字段映射表" in content.splitlines()[0]
         # 降级内容 = 横幅 + 重生成版本（取较新的一次）
         assert worse in content
 
@@ -247,7 +311,7 @@ class TestEnsureStructure:
         """无重生成回调（调用方不支持重试）→ 直接横幅降级。"""
         bad = "## 设计方案\n\n只有总体说明。"
         content, missing = ensure_structure("Phase2-设计方案.md", bad)
-        assert missing == ["取数逻辑", "字段映射", "上下游依赖"]
+        assert missing == ["字段映射表", "取数实质", "决策点"]
         assert content.startswith("> ⚠️")
         assert bad in content
 
@@ -259,7 +323,7 @@ class TestEnsureStructure:
 
         bad = "## 设计方案\n\n只有总体说明。"
         content, missing = ensure_structure("Phase2-设计方案.md", bad, regenerate)
-        assert missing == ["取数逻辑", "字段映射", "上下游依赖"]
+        assert missing == ["字段映射表", "取数实质", "决策点"]
         assert content.startswith("> ⚠️")
         assert bad in content
 
@@ -331,13 +395,13 @@ _FULL_TRIPLE = (
     "- 数据来源: dwd.order_detail\n\n"
     "### 待确认问题\n无\n\n### 字段语义勘误\n需求字段表述与实证一致，无勘误\n\n"
     "## 设计方案\n\n"
-    "### 取数逻辑\n- 数据来源: dwd.order_detail\n\n"
+    "### 取数逻辑\n- 数据来源: dwd.order_detail\n- 分区过滤: inc_day = '$[0]'\n\n"
     "### 字段映射\n| 目标字段 | 源字段 | 转换逻辑 |\n\n"
-    "### 上下游依赖\n- 上游: dwd.order_detail\n\n"
+    "### 上下游依赖\n- 上游: dwd.order_detail\n- 更新策略（待确认）: 分区覆盖写\n\n"
     "```sql\nCREATE TABLE dm.city_daily_stats (city string COMMENT '城市');\n```\n"
 )
 
-# v5 风格缺章响应：Phase1 缺待确认问题，Phase2 缺三个小节
+# v5 风格缺章响应：Phase1 缺待确认问题，Phase2 缺三条实质不变量
 _BAD_TRIPLE = (
     "## 需求理解摘要\n\n"
     "- 目标表: dm.city_daily_stats\n\n"

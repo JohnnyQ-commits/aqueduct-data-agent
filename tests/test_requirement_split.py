@@ -49,16 +49,23 @@ _A_RESPONSE = """## 需求理解摘要
 - 下游: 无（待确认）
 """
 
-# 缺 "### 上下游依赖" —— 触发 P0-2 结构门禁重生成
-_A_RESPONSE_BAD = _A_RESPONSE.replace("### 上下游依赖", "### 依赖关系说明")
+# P4 实质门禁下"坏 A" = 实质缺失（映射表整个被删）——只改标题不触发重生成
+# （查实质不查 shape 的正向验证见 test_gate_ignores_heading_rename）
+_A_RESPONSE_BAD = _A_RESPONSE.replace(
+    """| 目标字段 | 源字段 | 转换逻辑 |
+|----------|--------|----------|
+| city | city | 直接映射，GROUP BY 键 |
+| order_cnt | order_id | COUNT(order_id) |""",
+    "",
+)
 
-# 字段映射章节在（过 P0-2 门禁）但无表格 —— 一致性校验应跳过（零误报原则）
+# 字段映射表只有表头无数据行（过 P4 门禁）—— 一致性校验应跳过（零误报原则）
 _A_RESPONSE_NO_MAPPING = _A_RESPONSE.replace(
     """| 目标字段 | 源字段 | 转换逻辑 |
 |----------|--------|----------|
 | city | city | 直接映射，GROUP BY 键 |
 | order_cnt | order_id | COUNT(order_id) |""",
-    "city 直接映射自源表 city 字段；order_cnt 为 COUNT(order_id) 聚合指标。",
+    "| 目标字段 | 源字段 | 转换逻辑 |\n|----------|--------|----------|",
 )
 
 _B_RESPONSE = """目标表 DDL 如下：
@@ -382,7 +389,7 @@ class TestNodeRequirementSplit:
         assert "回退" in errors[0]
 
     def test_gate_retries_a_only(self):
-        """A 缺章 → 门禁只重生成 A，B 不重试。"""
+        """A 实质缺失（映射表被删）→ 门禁只重生成 A，B 不重试。"""
         calls, saved, errors, _ = _run_split(
             _req_state(), [_A_RESPONSE_BAD, _A_RESPONSE], [_B_RESPONSE]
         )
@@ -391,7 +398,18 @@ class TestNodeRequirementSplit:
         assert task_types.count("design_ddl") == 2
         assert task_types.count("ddl_gen") == 1
         assert errors == []
-        assert "### 上下游依赖" in saved["Phase2-设计方案.md"]
+        assert "| 目标字段 |" in saved["Phase2-设计方案.md"]
+
+    def test_gate_ignores_heading_rename(self):
+        """P4 正向验证：只改章节标题、实质齐备 → 不触发重生成（查实质不查 shape）。"""
+        calls, saved, errors, _ = _run_split(
+            _req_state(), [_A_RESPONSE.replace("### 上下游依赖", "### 依赖关系说明")], [_B_RESPONSE]
+        )
+
+        task_types = [c[0] for c in calls]
+        assert task_types.count("design_ddl") == 1
+        assert errors == []
+        assert "### 依赖关系说明" in saved["Phase2-设计方案.md"]
 
     def test_unparseable_mapping_skips_consistency(self):
         """A 无映射表 → 跳过一致性校验，B 原样落盘。"""

@@ -115,9 +115,10 @@ def _write_good_artifacts(out: Path) -> None:
     )
     _write(
         out / "Phase2-设计方案.md",
-        "## 取数逻辑\n单表聚合，按城市分组。\n\n"
-        "## 字段映射\n| 字段 | 来源 |\n|---|---|\n| order_count | count(order_id) |\n\n"
-        "## 上下游依赖\n上游：dwd_order_info_di。\n",
+        "## 取数逻辑\n单表聚合，按城市分组，取 inc_day = '${bizdate}' 分区。\n\n"
+        "## 字段映射\n| 目标字段 | 来源 | 转换逻辑 |\n|---|---|---|\n| order_count | count(order_id) | 聚合 |\n\n"
+        "## 上下游依赖\n上游：dwd_order_info_di。\n\n"
+        "决策点：更新策略为分区覆盖写（待确认）。\n",
     )
     _write(
         out / "Phase3-表结构.sql",

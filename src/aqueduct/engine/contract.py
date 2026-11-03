@@ -6,6 +6,8 @@ LLM 产出落盘前的确定性结构门禁：每类交付物定义必需章节 
 契约与 prompt 模板的输出格式指令**对齐**——模板要求的章节 = 契约校验的章节，
 避免门禁与模板脱节导致 100% 重生成。契约只拦「缺章」，不拦「多内容」：
 多内容（如 v5 Phase6-Design.md 三文档合一）靠模板指令修正，缺章靠本门禁兜底。
+唯一例外：Phase2-设计方案.md 自 P4 起为**实质门禁**（不变量而非章节标题），
+与模板「建议结构」刻意解耦——个性化文档不受 shape 惩罚。
 
 校验对象仅限 LLM 直接产出的文档（Phase1/Phase2/Phase6-Design/Phase6-知识沉淀）：
 SQL 类文件由 is_valid_sql + linter 把关，纯 Python 拼接的报告天然合规。
@@ -43,11 +45,25 @@ CONTRACTS: dict[str, tuple[SectionRule, ...]] = {
         SectionRule("待确认问题", re.compile(_H + r"待确认问题", re.MULTILINE)),
         SectionRule("字段语义勘误", re.compile(_H + r"字段语义勘误", re.MULTILINE)),
     ),
-    # 两条模板路径共用：OPT-5 三合一（### 取数逻辑 等 H3）/ OPT-4 二合一（## 取数逻辑 等 H2）
+    # 去模板化 P4：查实质不查 shape（after-batch1b 实录——实质最丰富的方案
+    # 因缺模板标题被判 fail，门禁在惩罚个性化）。三条实质不变量：
+    # - 字段映射表：含「目标字段」列头的表格行（逐字段映射是文档硬核心）
+    # - 取数实质：分区过滤信号 × 来源信号双确认（单一关键词过松，双 lookahead）
+    # - 决策点：决策点/待确认/方案确认至少出现一处
+    # 模板仍建议小节结构，但门禁不再强制标题——章节组织交还模型按需求自选。
     "Phase2-设计方案.md": (
-        SectionRule("取数逻辑", re.compile(r"^#{2,4}\s*取数逻辑", re.MULTILINE)),
-        SectionRule("字段映射", re.compile(r"^#{2,4}\s*字段映射", re.MULTILINE)),
-        SectionRule("上下游依赖", re.compile(r"^#{2,4}\s*上下游依赖", re.MULTILINE)),
+        SectionRule(
+            "字段映射表",
+            re.compile(r"^\|[^\n]*目标字段[^\n]*\||^\|[^\n]*字段[^\n]*来源[^\n]*\|", re.MULTILINE),
+        ),
+        SectionRule(
+            "取数实质",
+            re.compile(
+                r"\A(?=.*(?:分区|inc_day|bizdate))(?=.*(?:源表|数据来源|上游|\bfrom\b|\bjoin\b))",
+                re.IGNORECASE | re.DOTALL,
+            ),
+        ),
+        SectionRule("决策点", re.compile(r"决策点|待确认|方案确认")),
     ),
     # Design.md 章节要求（PERF-4 后由 report.py _assemble_design_doc 本地拼装，
     # 洞察章需求背景唯一依赖 LLM）；血缘关系可用标题表达，也可仅用 mermaid 块表达
