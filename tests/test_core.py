@@ -551,6 +551,78 @@ class TestFixFeedbackHardening:
     @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
     @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block", side_effect=lambda x: x)
     @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_rejected_fix_lint_errors_fed_to_next_round(
+        self, mock_llm, _mock_extract, _mock_valid, _mock_save
+    ):
+        """被拒修复引入的 linter ERROR 必须反馈进下一轮修复 prompt。
+
+        after-batch1b 实录（2026-11-02）：修复环两轮都因「引入新 lint ERROR」
+        被整体回退，模型始终不知道自己改坏了什么 → 第 3 轮重复同类修复 →
+        确定性 halt（3/3 用例全灭）。回退门禁本身正确，缺的是反馈回路。
+        """
+        captured: list[str] = []
+        mock_llm.side_effect = lambda st, t, p: captured.append(p) or self._SQL_2_ERRORS
+
+        state = self._make_state(
+            self._SQL_1_ERROR,
+            [{"severity": "Critical", "message": "SELECT * 违规 (line 1)", "dimension": "规范"}],
+        )
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            first = _run_fix_loop(state)
+
+        # 第一次被拒：错误记录进 state
+        assert first["sql_content"] == self._SQL_1_ERROR, "回退保留原 SQL"
+        rejected = first.get("_rejected_fix_lint") or []
+        assert rejected, "被拒修复引入的 linter ERROR 必须留痕"
+        assert any("除法" in m for m in rejected), "记录的是具体的 lint 错误文本"
+
+        # 复审再次带回环：第二次修复 prompt 必须包含上次被拒原因
+        first["_review_issues"] = [
+            {"severity": "Critical", "message": "SELECT * 违规 (line 1)", "dimension": "规范"}
+        ]
+        first["_needs_fix_loop"] = True
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            _run_fix_loop(first)
+
+        assert len(captured) == 2
+        assert "上一次修复被拒绝" in captured[1], "第二轮 prompt 携带被拒原因"
+        assert "除法" in captured[1], "被拒原因包含具体 lint 错误"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact", side_effect=lambda s, n, c: f"output/{n}"
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block", side_effect=lambda x: x)
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_accepted_fix_clears_rejected_feedback(
+        self, mock_llm, _mock_extract, _mock_valid, _mock_save
+    ):
+        """修复被接受后清空被拒反馈，避免污染后续轮次。"""
+        # 修复输出必须真正 lint 干净（0 Critical）才算「被接受」：
+        # 平台 Hive 不支持 nullif、除法需 case when 判零，nullif 版本反而 2 Critical。
+        mock_llm.side_effect = lambda st, t, p: (
+            "select a, b from dwd.dwd_order_detail_di where inc_day = '20260101'"
+        )
+
+        state = self._make_state(
+            self._SQL_1_ERROR,
+            [{"severity": "Critical", "message": "SELECT * 违规 (line 1)", "dimension": "规范"}],
+        )
+        state["_rejected_fix_lint"] = ["历史错误：除法未判零"]
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            result = _run_fix_loop(state)
+
+        assert "_rejected_fix_lint" not in result, "修复被接受后清空被拒反馈"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact", side_effect=lambda s, n, c: f"output/{n}"
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block", side_effect=lambda x: x)
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
     def test_reject_fix_when_lint_regresses(self, mock_llm, _mock_extract, _mock_valid, _mock_save):
         """re-lint ERROR 数回退（1→2）→ 拒绝修复保留原 SQL，但消耗预算。
 

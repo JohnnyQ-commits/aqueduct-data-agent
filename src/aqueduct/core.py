@@ -162,6 +162,18 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
             issues_lines.append(f"{i}. [{severity}] {message}")
     issues_formatted = "\n".join(issues_lines)
 
+    # after-batch1b 实录（2026-11-02）：修复环两轮都因「引入新 lint ERROR」
+    # 被整体回退，模型始终不知道自己改坏了什么 → 重复同类修复 → 3/3 用例
+    # 确定性 halt。回退门禁正确，缺的是反馈回路：被拒修复引入的规范错误
+    # 必须进下一轮 prompt。
+    rejected_lint = state.get("_rejected_fix_lint") or []
+    if rejected_lint:
+        issues_formatted += (
+            "\n\n## 上一次修复被拒绝的原因（本次必须避免重犯）\n"
+            "上一次修复引入了以下新的规范/语法错误，已被门禁整体回退，原 SQL 未变：\n"
+            + "\n".join(f"- {m}" for m in rejected_lint)
+        )
+
     # 组装修复 prompt（与 Phase 4 生成自检共用同一提示词契约）
     # run 9（UI）实录：修复 prompt 注入 DDL——对齐类 Critical（输出别名
     # 缩写 vs DDL 全称）没列名权威清单修不齐，2 轮烧完 halt
@@ -255,8 +267,15 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
     # 连续 3 次被拒后 review 节点确定性 halt。
     from .engine.nodes.review import _lint_sql_issues
 
-    before_errors = sum(1 for i in _lint_sql_issues(sql_content) if i["severity"] == "Critical")
-    after_errors = sum(1 for i in _lint_sql_issues(fixed_sql) if i["severity"] == "Critical")
+    def _lint_key(issue: dict) -> str:
+        """比较用键：剥离行号（修复会推移行号，同一问题不算「新引入」）。"""
+        msg = issue.get("message", "")
+        return msg.split(" (line ")[0].strip()
+
+    before_lint = [i for i in _lint_sql_issues(sql_content) if i["severity"] == "Critical"]
+    before_errors = len(before_lint)
+    fixed_lint = _lint_sql_issues(fixed_sql)
+    after_errors = sum(1 for i in fixed_lint if i["severity"] == "Critical")
     if after_errors > before_errors:
         logger.warning(
             "[task=%s] 修复循环: 本地 re-lint 回退（ERROR %d→%d），拒绝本次修复，保留原 SQL",
@@ -264,6 +283,17 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
             before_errors,
             after_errors,
         )
+        # 反馈回路（after-batch1b 实录）：把本次修复引入的错误留给下一轮 prompt，
+        # 否则模型重复同类修复、两轮耗尽后确定性 halt。
+        before_keys = {_lint_key(i) for i in before_lint}
+        introduced = [
+            i.get("message", "")
+            for i in fixed_lint
+            if i["severity"] == "Critical" and _lint_key(i) not in before_keys
+        ]
+        state["_rejected_fix_lint"] = introduced or [
+            i.get("message", "") for i in fixed_lint if i["severity"] == "Critical"
+        ]
         state["fix_iterations"] = state.get("fix_iterations", 0) + 1
         state["_needs_fix_loop"] = False
         return state
@@ -274,6 +304,8 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
             after_errors,
             before_errors,
         )
+    # 修复被接受：上一轮被拒反馈已失效，清空避免污染后续轮次
+    state.pop("_rejected_fix_lint", None)
 
     # 保存修复后的 SQL
     fix_iterations = state.get("fix_iterations", 0)
