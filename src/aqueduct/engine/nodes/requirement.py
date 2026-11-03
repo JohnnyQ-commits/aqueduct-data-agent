@@ -620,23 +620,48 @@ def _profile_source_tables(state: WorkflowState, table_names: list[str]) -> dict
     return profiles
 
 
+_MAPPING_HEADING = re.compile(r"^(#{2,4})\s*[^\n]*字段映射[^\n]*$", re.MULTILINE)
+
+
+def _extract_table_with_header(text: str, header_keywords: tuple[str, ...]) -> str:
+    """返回首个命中 header_keywords 的表头行及其连续表格行；无则空串。"""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        candidate = line.strip()
+        if not candidate.startswith("|"):
+            continue
+        if not all(kw in candidate for kw in header_keywords):
+            continue
+        block = [candidate]
+        for nxt in lines[i + 1 :]:
+            row = nxt.strip()
+            if not row.startswith("|"):
+                break
+            block.append(row)
+        return "\n".join(block)
+    return ""
+
+
 def _extract_mapping_section(design_scheme: str) -> str:
     """定位「字段映射」章节原文（标题行到下一个同级/更高级标题之间）。
 
+    标题形态不限：`### 字段映射` / `## 2. 源到目标字段映射` / `## 字段映射（源→目标）`
+    均可——after-batch1b 实录：编号式标题下提取恒空、一致性兜底静默失效。
+    标题完全缺失时退回按「目标字段」表头定位表格（与阶段门禁 P4 实质契约同源）。
+
     run 8 实录：真实输出的映射表常按产出表拆成 H3 子小节（两张 ADS 表
     各一张映射表）——子标题不是边界，提取必须持续到同级/更高级标题。
-    无法定位章节时返回空串。
+    无法定位时返回空串。
     """
-    m = re.search(r"^(#{2,4})\s*字段映射\s*$", design_scheme, re.MULTILINE)
-    if not m:
-        return ""
-
-    anchor_level = len(m.group(1))
-    seg = design_scheme[m.end() :]
-    nxt = re.search(rf"^#{{1,{anchor_level}}}\s", seg, re.MULTILINE)
-    if nxt:
-        seg = seg[: nxt.start()]
-    return seg
+    m = _MAPPING_HEADING.search(design_scheme)
+    if m:
+        anchor_level = len(m.group(1))
+        seg = design_scheme[m.end() :]
+        nxt = re.search(rf"^#{{1,{anchor_level}}}\s", seg, re.MULTILINE)
+        if nxt:
+            seg = seg[: nxt.start()]
+        return seg
+    return _extract_table_with_header(design_scheme, ("目标字段",))
 
 
 def _extract_mapping_fields(design_scheme: str) -> set[str]:

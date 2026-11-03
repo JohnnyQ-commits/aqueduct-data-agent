@@ -197,6 +197,39 @@ class TestExtractMappingFields:
         )
         assert _extract_mapping_fields(design) == {"inc_day", "order_count"}
 
+    def test_numbered_heading(self):
+        """编号式标题（2026-10-28 五节重构真实形态）：`## 2. 源到目标字段映射`。
+
+        after-batch1b 实录：标题匹配过严导致整章提取为空、
+        DDL↔字段映射一致性兜底静默失效（门禁形同不存在）。
+        """
+        from src.aqueduct.engine.nodes.requirement import _extract_mapping_fields
+
+        design = (
+            "# Phase 2 — 设计方案：电商订单日活统计\n\n"
+            "## 1. 取数逻辑说明\n\n数据来源 dwd.order。\n\n"
+            "## 2. 源到目标字段映射\n\n"
+            "| 目标字段 | 类型 | 来源 | 计算逻辑 |\n"
+            "|----------|------|------|----------|\n"
+            "| city | string | dwd.order.city | 直接映射 |\n"
+            "| order_cnt | bigint | dwd.order.order_id | COUNT(DISTINCT) |\n\n"
+            "## 3. 上下游依赖关系\n\n- 上游: dwd.order\n"
+        )
+        assert _extract_mapping_fields(design) == {"city", "order_cnt"}
+
+    def test_table_without_heading(self):
+        """无「字段映射」标题但存在「目标字段」表格 → 仍提取（P4 查实质不查 shape）。"""
+        from src.aqueduct.engine.nodes.requirement import _extract_mapping_fields
+
+        design = (
+            "# 方案\n\n"
+            "| 目标字段 | 来源 | 计算逻辑 |\n"
+            "|----------|------|----------|\n"
+            "| city | dwd.order.city | 直接映射 |\n\n"
+            "## 约束\n\n- 无\n"
+        )
+        assert _extract_mapping_fields(design) == {"city"}
+
     def test_subsection_tables_collected(self):
         """映射表在章节下的 H3 子标题中（run 8 实录：两张 ADS 表各有映射小节）。
 
