@@ -118,9 +118,32 @@ def node_sql(state: WorkflowState) -> WorkflowState:
             return state
 
         # 第二十刀（run 29 实录）：生成端幻觉表静态拦截——清单外表在进
-        # 试跑前先定向重生成一轮，省掉一次注定失败的平台试跑
-        hallucinated = _hallucinated_tables(sql_content, state.get("table_schemas") or {})
+        # 试跑前先定向重生成一轮，省掉一次注定失败的平台试跑。
+        # 第二十二刀（fixeffort-check 实录）：需求点名表豁免——元数据查不到
+        # ≠ 表不存在，豁免同时显式告警（不让 LLM 静默切除核心逻辑交付空壳）
+        from .requirement import _extract_table_names
+
+        required_tables = _extract_table_names(state.get("requirement", ""))
+        hallucinated = _hallucinated_tables(
+            sql_content, state.get("table_schemas") or {}, required=required_tables
+        )
         if hallucinated:
+            missing_meta = [
+                t
+                for t in required_tables
+                if t.lower() not in {(k or "").lower() for k in (state.get("table_schemas") or {})}
+                and t.lower().split(".")[-1]
+                not in {
+                    (k or "").lower().split(".")[-1] for k in (state.get("table_schemas") or {})
+                }
+            ]
+            if missing_meta:
+                warn = (
+                    f"需求点名表元数据不可得（豁免幻觉拦截，按需求文档取数）: "
+                    f"{'、'.join(missing_meta)}"
+                )
+                state.setdefault("errors", []).append(warn)
+                logger.warning("[task=%s] %s", req_name, warn)
             sql_content = _hallucination_regenerate(state, sql_content, hallucinated) or sql_content
 
         req_name = state.get("metadata", {}).get("requirement_name", "etl_sql")
@@ -687,7 +710,9 @@ def _unfiltered_tables(sql_content: str) -> list[str]:
     return suspects
 
 
-def _hallucinated_tables(sql_content: str, table_schemas: dict) -> list[str]:
+def _hallucinated_tables(
+    sql_content: str, table_schemas: dict, required: list[str] | None = None
+) -> list[str]:
     """生成端幻觉表静态拦截（第二十刀，run 29 实录）。
 
     幻觉表 5/8 run 复发，模板禁止清单外表规则被 LLM 方差击穿。在试跑前
@@ -696,6 +721,13 @@ def _hallucinated_tables(sql_content: str, table_schemas: dict) -> list[str]:
     下 SELECT 可合法引用本脚本前段产出的 DWS 中间表）与 CTE 别名；空清单
     （元数据未获取）直接放行防误杀。漏网者由试跑 Table not found 自修
     （第十七刀）兜底。
+
+    第二十二刀（fixeffort-check 实录）：required（需求文档点名的表，第二十二刀）
+    豁免拦截——dw_demo 目录脱节时需求点名的事实表 MCP 查不到，拦截后
+    重生成 prompt 的「清单外表视为不存在」纪律让 LLM 把核心取数逻辑静默
+    切除（daily_outbound=常量0 的合规空壳）。需求文档是源表最高权威：
+    点名的表元数据不可得 ≠ 表不存在。run 24 真幻觉表（LLM 自造）不在
+    需求里，豁免不重开旧洞。
     """
     if not table_schemas:
         return []
@@ -707,10 +739,18 @@ def _hallucinated_tables(sql_content: str, table_schemas: dict) -> list[str]:
         lowered = key.lower()
         known.add(lowered)
         known.add(lowered.split(".")[-1])
+    # 需求点名豁免：库限定名与裸表名互认（同 schema key 匹配规则）
+    required_names: set[str] = set()
+    for name in required or []:
+        lowered = name.lower()
+        required_names.add(lowered)
+        required_names.add(lowered.split(".")[-1])
     suspects: list[str] = []
     for m in _RE_TABLE_REF.finditer(cleaned):
         name = m.group(1).lower()
         if name in known or name in cte or name in suspects:
+            continue
+        if name in required_names or name.split(".")[-1] in required_names:
             continue
         suspects.append(name)
     return suspects

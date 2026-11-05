@@ -861,6 +861,54 @@ class TestHallucinationGuard:
 
         assert _hallucinated_tables(self._SQL, {}) == []
 
+    def test_required_tables_exempt_from_guard(self):
+        """需求点名表不在元数据清单 → 豁免拦截（第二十二刀，fixeffort 实录）。
+
+        dw_demo 目录脱节：需求点名的事实表 MCP 查不到，sql_gen 正确引用
+        后被拦截，重生成 prompt 的"清单外表视为不存在"纪律让 LLM 把核心
+        取数逻辑静默切除——交付 daily_outbound=常量0 的合规空壳。需求文档
+        是源表的最高权威：点名的表元数据不可得 ≠ 表不存在。
+        """
+        from src.aqueduct.engine.nodes.sql import _hallucinated_tables
+
+        sql = (
+            "insert overwrite table dw.t partition (inc_day = '${bizdate}')\n"
+            "select s.warehouse_id from dwd_inventory_snapshot_di s\n"
+            "left join dwd_stock_movement_di m on s.sku_id = m.sku_id"
+        )
+        # 无豁免：两张表都不在清单 → 拦截
+        assert _hallucinated_tables(sql, dict(self._SCHEMAS)) == [
+            "dwd_inventory_snapshot_di",
+            "dwd_stock_movement_di",
+        ]
+        # 有豁免：需求点名 → 放行
+        assert (
+            _hallucinated_tables(
+                sql,
+                dict(self._SCHEMAS),
+                required=["dwd_inventory_snapshot_di", "dwd_stock_movement_di"],
+            )
+            == []
+        )
+
+    def test_required_exempt_does_not_cover_true_hallucination(self):
+        """run 24 真幻觉表不在需求点名清单 → 照拦（豁免不重开旧洞）。"""
+        from src.aqueduct.engine.nodes.sql import _hallucinated_tables
+
+        assert _hallucinated_tables(
+            self._SQL, dict(self._SCHEMAS), required=["ods_rmds.tb_res_user"]
+        ) == ["dm_x.halluc_tmp20260507"]
+
+    def test_partial_name_required_match(self):
+        """需求以裸表名点名、SQL 用库限定名（或反之）→ 互认豁免。"""
+        from src.aqueduct.engine.nodes.sql import _hallucinated_tables
+
+        sql = "select a from dm_x.dwd_inventory_snapshot_di where inc_day = '1'"
+        assert (
+            _hallucinated_tables(sql, dict(self._SCHEMAS), required=["dwd_inventory_snapshot_di"])
+            == []
+        )
+
     def test_regen_accepts_cured_sql(self, tmp_path, caplog):
         """重生成清零清单外表 → 采用修复 SQL，审计副本落盘，prompt 带靶。"""
         from src.aqueduct.engine.nodes.sql import _hallucination_regenerate
