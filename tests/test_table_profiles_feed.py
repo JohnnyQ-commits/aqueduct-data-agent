@@ -169,3 +169,150 @@ class TestNodeFeedsTableProfiles:
             sql_node.node_sql(state)
 
         assert fake.captured_input.get("table_profiles") == {"dwd.order_detail": PROFILE_TEXT}
+
+
+class TestDqcQualitySkillFeed:
+    """DQC 要枚举值做断言——探查实证是唯一来源。"""
+
+    def test_dqc_full_mode_renders_profiles(self):
+        from src.aqueduct.skills.dqc_quality import DQCQualitySkill
+
+        skill = DQCQualitySkill()
+        ctx = SkillContext(
+            input={
+                "ddl_content": "create table t (status string) partitioned by (inc_day string)",
+                "sql_content": "select status from t",
+                "domain_context": "",
+                "table_profiles": {"dwd.order_detail": PROFILE_TEXT},
+            },
+            state={},
+        )
+        result = skill.execute(ctx)
+        assert result.success
+        prompt = result.data["prompt"]
+        assert "行数: 88000000" in prompt
+        assert "枚举=['1','2','3']" in prompt
+
+    def test_dqc_category_mode_renders_profiles(self):
+        from src.aqueduct.skills.dqc_quality import DQCQualitySkill
+
+        skill = DQCQualitySkill()
+        ctx = SkillContext(
+            input={
+                "ddl_content": "create table t (status string)",
+                "sql_content": "select status from t",
+                "domain_context": "",
+                "table_profiles": {"dwd.order_detail": PROFILE_TEXT},
+                "category": {"name": "业务逻辑反证", "focus": "无效数据不得进入", "example": ""},
+            },
+            state={},
+        )
+        result = skill.execute(ctx)
+        assert result.success
+        assert "枚举=['1','2','3']" in result.data["prompt"]
+
+    def test_dqc_without_profiles_placeholder(self):
+        from src.aqueduct.skills.dqc_quality import DQCQualitySkill
+
+        skill = DQCQualitySkill()
+        ctx = SkillContext(
+            input={"ddl_content": "create table t (a string)", "sql_content": "select a from t"},
+            state={},
+        )
+        prompt = skill.execute(ctx).data["prompt"]
+        assert "未探查" in prompt
+
+    def test_dqc_prompt_usage_guidance(self):
+        """枚举断言以实证为准；未实测禁止写成确定性断言。"""
+        from src.aqueduct.skills.dqc_quality import DQCQualitySkill
+
+        skill = DQCQualitySkill()
+        ctx = SkillContext(
+            input={
+                "ddl_content": "create table t (a string)",
+                "sql_content": "select a from t",
+                "table_profiles": {"dwd.order_detail": PROFILE_TEXT},
+                "category": {"name": "业务逻辑反证", "focus": "x", "example": ""},
+            },
+            state={},
+        )
+        prompt = skill.execute(ctx).data["prompt"]
+        assert "探查实证" in prompt
+        assert "未实测" in prompt
+
+
+class TestDqcNodeFeed:
+    def test_build_dqc_category_prompt_passes_profiles(self):
+        from src.aqueduct.engine.nodes.dqc import build_dqc_category_prompt
+
+        fake = _CapturingSkill()
+        state = {
+            "ddl_content": "create table t (a string)",
+            "sql_content": "select a from t",
+            "domain_context": "",
+            "table_profiles": {"dwd.order_detail": PROFILE_TEXT},
+        }
+        with patch.object(
+            __import__("src.aqueduct.engine.nodes.dqc", fromlist=["get_skill"]),
+            "get_skill",
+            return_value=fake,
+        ):
+            result = build_dqc_category_prompt(
+                state, {"name": "唯一性", "focus": "主键不重复", "example": ""}
+            )
+
+        assert result is None  # 假 skill 返回失败
+        assert fake.captured_input.get("table_profiles") == {"dwd.order_detail": PROFILE_TEXT}
+
+
+class TestReportDeliverySkillFeed:
+    def test_report_renders_profiles(self):
+        from src.aqueduct.skills.report_delivery import ReportDeliverySkill
+
+        skill = ReportDeliverySkill()
+        ctx = SkillContext(
+            input={
+                "requirement_name": "feed_test",
+                "design_scheme": "方案",
+                "dqc_result": "",
+                "domain_context": "",
+                "table_profiles": {"dwd.order_detail": PROFILE_TEXT},
+            },
+            state={},
+        )
+        result = skill.execute(ctx)
+        assert result.success
+        prompt = result.data["prompt"]
+        assert "行数: 88000000" in prompt
+        assert "枚举=['1','2','3']" in prompt
+
+    def test_report_without_profiles_placeholder(self):
+        from src.aqueduct.skills.report_delivery import ReportDeliverySkill
+
+        skill = ReportDeliverySkill()
+        ctx = SkillContext(input={"requirement_name": "x", "design_scheme": "方案"}, state={})
+        prompt = skill.execute(ctx).data["prompt"]
+        assert "未探查" in prompt
+
+    def test_node_report_passes_profiles(self):
+        """node_report 的 doc_gen 输入包含 table_profiles（量级感知）。"""
+        from src.aqueduct.engine.nodes import report as report_node
+
+        fake = _CapturingSkill()
+        state = {
+            "requirement": "统计",
+            "mode": "dev",
+            "metadata": {"requirement_name": "feed_test"},
+            "errors": [],
+            "artifacts": [],
+            "design_scheme": "方案",
+            "table_profiles": {"dwd.order_detail": PROFILE_TEXT},
+            "lineage_result": {},
+        }
+        with (
+            patch.object(report_node, "get_skill", return_value=fake),
+            patch.object(report_node, "wait_for_lineage"),
+        ):
+            report_node.node_report(state)
+
+        assert fake.captured_input.get("table_profiles") == {"dwd.order_detail": PROFILE_TEXT}

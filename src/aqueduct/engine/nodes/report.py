@@ -244,6 +244,8 @@ def node_report(state: WorkflowState) -> WorkflowState:
             "design_scheme": state.get("design_scheme", ""),
             "dqc_result": state.get("dqc_result", ""),
             "domain_context": state.get("domain_context", ""),
+            # 去模板化 P1 第二批: 探查实证（量级实测）喂给洞察生成
+            "table_profiles": state.get("table_profiles", {}),
         }
 
         skill = get_skill("report_delivery")

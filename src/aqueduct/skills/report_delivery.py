@@ -41,11 +41,19 @@ class ReportDeliverySkill(BaseSkill):
         dqc_result = inp.get("dqc_result") or context.state.get("dqc_result", "")
         domain_context = inp.get("domain_context") or context.state.get("domain_context", "")
 
+        # 探查实证（去模板化 P1 第二批）：量级感知是交付报告洞察的核心价值
+        table_profiles = inp.get("table_profiles") or context.state.get("table_profiles", {})
+        if isinstance(table_profiles, dict) and table_profiles:
+            table_profiles_text = "\n\n".join(table_profiles.values())
+        else:
+            table_profiles_text = "未探查（平台无 sql_execute 能力或探查失败）"
+
         prompt = self.load_prompt_template(
             requirement_name=requirement_name,
             design_scheme=design_scheme,
             dqc_result=dqc_result,
             domain_context=domain_context,
+            table_profiles=table_profiles_text,
         )
 
         return SkillResult(

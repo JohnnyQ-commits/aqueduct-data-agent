@@ -162,6 +162,9 @@ def build_dqc_category_prompt(state: WorkflowState, category: _DqcCategory) -> s
             # 循环论证，业务反证类用例必须知道「SQL 该做什么」
             "requirement_summary": state.get("requirement_summary", ""),
             "design_scheme": state.get("design_scheme", ""),
+            # 去模板化 P1 第二批: 探查实证（枚举/唯一性/行数实测）喂给 DQC——
+            # 用例的取值域与阈值以实测为准
+            "table_profiles": state.get("table_profiles", {}),
             "category": dict(category),
         },
         state=state,

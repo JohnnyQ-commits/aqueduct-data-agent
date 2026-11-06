@@ -47,6 +47,14 @@ class DQCQualitySkill(BaseSkill):
         design_scheme = inp.get("design_scheme") or context.state.get("design_scheme", "")
         category = inp.get("category")
 
+        # 探查实证（去模板化 P1 第二批）：枚举值/唯一性/行数实测是 DQC 断言
+        # 的唯一实证来源——用例的 in(...) 清单与阈值应以实测为准
+        table_profiles = inp.get("table_profiles") or context.state.get("table_profiles", {})
+        if isinstance(table_profiles, dict) and table_profiles:
+            table_profiles_text = "\n\n".join(table_profiles.values())
+        else:
+            table_profiles_text = "未探查（平台无 sql_execute 能力或探查失败）"
+
         if isinstance(category, dict) and category.get("name"):
             # P0-3 拆分模式：单类小 prompt（约束密度大降，防思考螺旋）
             prompt = self.load_prompt_template(
@@ -56,6 +64,7 @@ class DQCQualitySkill(BaseSkill):
                 domain_context=domain_context,
                 requirement_summary=requirement_summary or "未获取",
                 design_scheme=design_scheme or "未获取",
+                table_profiles=table_profiles_text,
                 category_name=category["name"],
                 category_focus=category.get("focus", ""),
                 category_example=category.get("example", ""),
@@ -68,6 +77,7 @@ class DQCQualitySkill(BaseSkill):
                 domain_context=domain_context,
                 requirement_summary=requirement_summary or "未获取",
                 design_scheme=design_scheme or "未获取",
+                table_profiles=table_profiles_text,
             )
 
         return SkillResult(
