@@ -1446,3 +1446,94 @@ class TestHaltFollowupChecklist:
             )
         _, content = next((n, c) for n, c in saved if "人工跟进清单" in n)
         assert "1. [试跑] SELECT #1 编译失败" in content, "不得出现 [试跑] [试跑] 双前缀"
+
+
+class TestDdlPartitionDuplicateGate:
+    """DDL 同名重复列门禁（converge-20261106 振荡实录）。
+
+    inc_day 同时声明为普通列与分区列 → Hive 建表直接报错；7c 对齐门禁
+    会据坏 DDL 推出错误期望列数，修复环反复改写 select 永远修不好 → 3 轮
+    耗尽 halt。门禁把「坏 DDL」单独报成 Critical（建表锚词触发 DDL 修复
+    通道），并让对齐门禁跳过该表。
+    """
+
+    _DDL_DUP = """
+    create table dw_demo.dws_order_daily_stat_di (
+        inc_day string comment '统计日期',
+        order_count bigint comment '订单数'
+    )
+    partitioned by (inc_day string)
+    ;
+    """
+
+    _DDL_OK = """
+    create table dw_demo.dws_order_daily_stat_di (
+        order_count bigint comment '订单数'
+    )
+    partitioned by (inc_day string)
+    ;
+    """
+
+    def test_duplicate_partition_column_detected(self):
+        from src.aqueduct.engine.nodes.review import _ddl_duplicate_partition_cols
+
+        assert _ddl_duplicate_partition_cols(self._DDL_DUP) == {
+            "dw_demo.dws_order_daily_stat_di": ["inc_day"]
+        }
+
+    def test_clean_ddl_no_duplicate(self):
+        from src.aqueduct.engine.nodes.review import _ddl_duplicate_partition_cols
+
+        assert _ddl_duplicate_partition_cols(self._DDL_OK) == {}
+
+    def test_issue_carries_creation_anchor(self):
+        """消息必须带「建表」锚词——修复环 DDL 通道据此触发。"""
+        from src.aqueduct.engine.nodes.review import _ddl_partition_duplicate_issues
+
+        issues = _ddl_partition_duplicate_issues({"ddl_content": self._DDL_DUP})
+        assert len(issues) == 1
+        assert issues[0]["severity"] == "Critical"
+        assert "建表" in issues[0]["message"]
+        assert "PARTITIONED BY" in issues[0]["message"]
+
+    def test_alignment_gate_skips_duplicate_table(self):
+        """坏 DDL 的表不做列对齐比对（期望列数由坏 DDL 推导 = 不可满足噪声）。"""
+        from src.aqueduct.engine.nodes.review import _ddl_column_alignment_issues
+
+        sql = (
+            "insert overwrite table dw_demo.dws_order_daily_stat_di "
+            "partition (inc_day = '20260101')\nselect order_count from t"
+        )
+        state = {"ddl_content": self._DDL_DUP, "sql_content": sql}
+        assert _ddl_column_alignment_issues(state) == []
+
+    def test_duplicate_ddl_flows_into_review_issues(self):
+        """node_review 把 DDL 有效性发现并入 _review_issues（触发修复环）。"""
+        state = _make_state()
+        state["ddl_content"] = self._DDL_DUP
+        state["sql_content"] = (
+            "insert overwrite table dw_demo.dws_order_daily_stat_di "
+            "partition (inc_day = '20260101')\nselect order_count from t"
+        )
+        queues = {
+            "alignment": [_dim_response("需求与设计对齐", [])],
+            "logic": [_dim_response("逻辑正确性", [])],
+            "standards": [_dim_response("规范与影响", [])],
+        }
+        with (
+            patch(
+                "src.aqueduct.engine.nodes.review.call_llm",
+                side_effect=TestReviewByDimensions._call_router(queues),
+            ),
+            patch("src.aqueduct.engine.nodes.review.save_artifact", return_value="output/x.md"),
+            patch("src.aqueduct.engine.nodes.review.start_dqc_speculative"),
+            patch("src.aqueduct.engine.nodes.review.start_knowledge_speculative"),
+            patch("src.aqueduct.config.settings.get_settings") as gs,
+        ):
+            gs.return_value.review_enforce = True
+            gs.return_value.max_fix_iterations = 3
+            gs.return_value.review_parse_oracle = True
+            node_review(state)
+
+        msgs = [i.get("message", "") for i in state.get("_review_issues", [])]
+        assert any("建表语句" in m and "inc_day" in m for m in msgs), "重复列 Critical 注入"

@@ -417,6 +417,9 @@ def _try_fix_ddl(
     """
     req_name = state.get("metadata", {}).get("requirement_name", "unknown")
     old_ddl = state.get("ddl_content", "")
+    # 尝试即消耗（成功/失败都算）：converge-20261104 跑飞实录，失败不计数 +
+    # 预算不过 ERT 轮 → 同一缺陷反复重试无界循环。
+    state[_DDL_FIX_COUNT_KEY] = state.get(_DDL_FIX_COUNT_KEY, 0) + 1
 
     issues_formatted = "\n".join(
         f"- [{i.get('severity', 'Unknown')}] {i.get('message', '')}" for i in ddl_issues
@@ -427,8 +430,12 @@ def _try_fix_ddl(
         f"## 审查发现的问题\n\n{issues_formatted}\n\n"
         f"## 当前 DDL（修复基础，在其上修复而非另起炉灶）\n\n"
         f"```sql\n{old_ddl}\n```\n\n"
-        "要求：只修审查点名的问题，未点名的表/列/注释保持逐字节不变；"
-        "修复后 DDL 必须可直接在 Hive 执行（分区列不得同时出现在普通列定义中）。"
+        "要求：\n"
+        "1. 只修审查点名的问题，未点名的表/列/注释保持逐字节不变；\n"
+        "2. 只输出 CREATE TABLE 语句——严禁输出 INSERT/INSERT OVERWRITE 等 DML"
+        "（本文件是表结构交付物，加工 SQL 属另一交付物）；\n"
+        "3. 分区列不得同时出现在普通列定义与 PARTITIONED BY 中（Hive/Spark"
+        "会因同名重复列直接报错）——重复的分区列只保留 PARTITIONED BY 声明。"
     )
 
     try:
@@ -454,8 +461,14 @@ def _try_fix_ddl(
         state.setdefault("errors", []).append("DDL 定向修复零改动（与原 DDL 相同）")
         return False
 
-    fix_no = state.get(_DDL_FIX_COUNT_KEY, 0) + 1
-    state[_DDL_FIX_COUNT_KEY] = fix_no
+    # 表结构交付物不得混入 DML（converge-20261106 实录：修复输出把
+    # INSERT OVERWRITE 追加进 Phase3-表结构.sql）——无效产出，保留旧 DDL。
+    if re.search(r"\binsert\s+(?:overwrite|into)\b", new_ddl, re.IGNORECASE):
+        logger.warning("[task=%s] DDL 定向修复输出混入 DML 语句，视为无效", req_name)
+        state.setdefault("errors", []).append("DDL 定向修复输出混入 DML 语句，保留旧 DDL")
+        return False
+
+    fix_no = state[_DDL_FIX_COUNT_KEY]
     # 规范文件回写（与 ETL 修复同语义）：Phase3-表结构.sql 是交付物本体
     canonical_ddl_file = state.get("ddl_file", "")
     ddl_path = save_artifact(state, f"Phase3-表结构_fix{fix_no}.sql", new_ddl)

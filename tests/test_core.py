@@ -1754,3 +1754,63 @@ class TestDdlFixChannel:
 
         assert not any(c[0] == "ddl_gen" for c in calls), "SQL 侧缺陷不得触发 DDL 通道"
         assert any(c[0] == "sql_fix" for c in calls)
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact",
+        side_effect=lambda s, n, c: f"output/{n}",
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_ddl_fix_rejects_dml_output(self, mock_llm, mock_extract, _mock_valid, _mock_save):
+        """DDL 修复输出混入 INSERT（DML）→ 无效产出，保留旧 DDL。
+
+        converge-20261106 实录：DDL 修复把 INSERT OVERWRITE 追加进
+        Phase3-表结构.sql，表结构交付物被 DML 污染。
+        """
+        dml_mixed = TestDdlFixChannel._DDL_GOOD + "\ninsert overwrite table t select 1;\n"
+        mock_extract.return_value = dml_mixed
+        calls: list[tuple[str, str]] = []
+        mock_llm.side_effect = lambda st, t, p: calls.append((t, p)) or "```sql\n...```"
+
+        state = self._make_state()
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            result = _run_fix_loop(state)
+
+        assert result["ddl_content"] == TestDdlFixChannel._DDL_BAD, "拒绝 DML 混入"
+        assert any("混入 DML" in e for e in result["errors"])
+        assert any(c[0] == "sql_fix" for c in calls), "回退 ETL 修复路径"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact",
+        side_effect=lambda s, n, c: f"output/{n}",
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_ddl_fix_attempt_cap_counts_failures(
+        self, mock_llm, mock_extract, _mock_valid, _mock_save
+    ):
+        """失败尝试同样消耗 DDL 通道预算——同一缺陷不得反复重试。"""
+        mock_extract.return_value = ""  # 无效输出 → 失败
+        calls: list[tuple[str, str]] = []
+        mock_llm.side_effect = lambda st, t, p: calls.append((t, p)) or "x"
+
+        state = self._make_state()
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            first = _run_fix_loop(state)
+
+        assert first["_ddl_fix_count"] == 1, "失败也计数"
+
+        # 第二轮复审仍报 DDL 锚定问题：通道已用尽，不得再调 ddl_gen
+        first["_review_issues"] = [
+            {"severity": "Critical", "message": "(DDL 建表语句) 重复列", "dimension": "规范"}
+        ]
+        first["_needs_fix_loop"] = True
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            _run_fix_loop(first)
+
+        assert sum(1 for c in calls if c[0] == "ddl_gen") == 1, "DDL 通道至多尝试 1 次"

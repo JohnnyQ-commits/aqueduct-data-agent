@@ -704,6 +704,55 @@ def _find_top_level_keyword(text: str, pos: int, keyword: str) -> int | None:
     return None
 
 
+def _parse_ddl_partition_cols(ddl_masked: str) -> dict[str, list[str]]:
+    """解析 DDL：表名（小写）→ PARTITIONED BY 分区列名列表（零误报：缺省空）。
+
+    只认 create table 主括号体之后、同表定义范围内的 partitioned by 子句。
+    """
+    parts: dict[str, list[str]] = {}
+    matches = list(_RE_CREATE_TABLE.finditer(ddl_masked))
+    for idx, m in enumerate(matches):
+        close = _find_matching_paren(ddl_masked, m.end() - 1)
+        if close < 0:
+            continue
+        # 表定义范围止于下一个 create table（防止串到别的表的分区子句）
+        seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(ddl_masked)
+        segment = ddl_masked[close:seg_end]
+        pm = re.search(r"partitioned\s+by\s*\(", segment, re.IGNORECASE)
+        if not pm:
+            continue
+        pclose = _find_matching_paren(segment, pm.end() - 1)
+        if pclose < 0:
+            continue
+        cols = []
+        for item in _split_top_level(segment[pm.end() : pclose]):
+            name_m = _RE_COLUMN_NAME.match(item.strip())
+            if name_m:
+                cols.append(name_m.group(1).lower())
+        if cols:
+            parts[m.group(1).lower()] = cols
+    return parts
+
+
+def _ddl_duplicate_partition_cols(ddl_content: str) -> dict[str, list[str]]:
+    """DDL 中同时出现在普通列定义与 PARTITIONED BY 的列（表名 → 重复列名）。
+
+    Hive/Spark 建表会因同名重复列直接报错（Duplicate column name）。
+    converge-20261106 实录：DDL 重复声明 inc_day（普通列 + 分区列），
+    7c 对齐门禁据此算出错误的期望列数，修复环反复改写 select 却修不动
+    DDL 侧缺陷 → 3 轮耗尽 halt。
+    """
+    masked = _mask_comments(ddl_content)
+    tables = _parse_ddl_tables(masked)
+    parts = _parse_ddl_partition_cols(masked)
+    dupes: dict[str, list[str]] = {}
+    for table, cols in tables.items():
+        dup = [c for c in parts.get(table, []) if c in cols]
+        if dup:
+            dupes[table] = dup
+    return dupes
+
+
 def _parse_ddl_tables(ddl_masked: str) -> dict[str, list[str]]:
     """解析 DDL：表名（小写）→ 非分区字段名列表（create table 首个括号体）。
 
@@ -745,6 +794,36 @@ def _count_dynamic_partition_cols(part_segment: str) -> int:
     return count
 
 
+def _ddl_partition_duplicate_issues(state: WorkflowState) -> list[dict[str, str]]:
+    """DDL 建表语句同名重复列（普通列 ∩ 分区列）→ Critical（确定性，零 token）。
+
+    converge-20261106 实录：inc_day 同时声明为普通列与分区列，Hive 建表
+    直接报错；重写 ETL 修不动，必须修 DDL。消息带「建表语句」锚词，
+    修复环的 DDL 定向修复通道据此触发。
+    """
+    ddl_content = state.get("ddl_content", "")
+    if not ddl_content:
+        return []
+    issues: list[dict[str, str]] = []
+    try:
+        dupes = _ddl_duplicate_partition_cols(ddl_content)
+    except Exception:
+        return []
+    for table, cols in sorted(dupes.items()):
+        issues.append(
+            {
+                "severity": "Critical",
+                "dimension": "规范",
+                "message": (
+                    f"(DDL 建表语句 {table}) 分区列 {', '.join(cols)} 同时出现在普通列"
+                    "定义与 PARTITIONED BY 中——同名重复列，Hive/Spark 建表直接报错；"
+                    "修复：从普通列定义中删除重复分区列，只保留 PARTITIONED BY 声明"
+                ),
+            }
+        )
+    return issues
+
+
 def _ddl_column_alignment_issues(state: WorkflowState) -> list[dict[str, str]]:
     """7c: 最终 INSERT select 列数 vs 目标表 DDL 非分区列数（确定性，零 token）。
 
@@ -766,6 +845,10 @@ def _ddl_column_alignment_issues(state: WorkflowState) -> list[dict[str, str]]:
     tables = _parse_ddl_tables(ddl_masked)
     if not tables:
         return []
+    # DDL 自身无效（分区列与普通列同名）时跳过该表的对齐比对——期望列数
+    # 由坏 DDL 推导，修复环无论怎么改 select 都满足不了，只会制造噪声
+    # （converge-20261106 振荡实录）。DDL 缺陷由 _ddl_partition_duplicate_issues 报。
+    dup_tables = set(_ddl_duplicate_partition_cols(ddl_content))
     sql_masked = _mask_comments(sql_content)
     issues: list[dict[str, str]] = []
     insert_targets: set[str] = set()
@@ -773,6 +856,8 @@ def _ddl_column_alignment_issues(state: WorkflowState) -> list[dict[str, str]]:
         target = m.group(1).lower()
         insert_targets.add(target)
         if target not in tables:
+            continue
+        if target in dup_tables:
             continue
         sel_idx = _find_top_level_keyword(sql_masked, m.end(), "select")
         if sel_idx is None:
@@ -1080,6 +1165,14 @@ def node_review(state: WorkflowState) -> WorkflowState:
                 n_ddl_critical,
                 len(ddl_issues) - n_ddl_critical,
             )
+        # DDL 自身有效性（同名重复列）——坏 DDL 必须修 DDL，不是修 SQL
+        ddl_defect_issues = _ddl_partition_duplicate_issues(state)
+        if ddl_defect_issues:
+            logger.warning(
+                "[task=%s] DDL 有效性门禁: %d 张表分区列与普通列同名（建表直接报错）",
+                req_name,
+                len(ddl_defect_issues),
+            )
         # PERF-11: Confirm 级（需人工确认的口径/依赖问题）单独路由——
         # 改代码无法消除，不进修复循环（greenfield 待确认是常态，
         # 归 Critical 会触发修复空转/halt）；结构化落 state 供人工跟进
@@ -1097,7 +1190,7 @@ def node_review(state: WorkflowState) -> WorkflowState:
                 req_name,
                 len(confirmations),
             )
-        issues = trial_issues + lint_issues + ddl_issues + llm_issues
+        issues = trial_issues + lint_issues + ddl_defect_issues + ddl_issues + llm_issues
         critical_count = sum(1 for i in issues if i["severity"].lower() == "critical")
         warning_count = sum(1 for i in issues if i["severity"].lower() == "warning")
         fix_iterations = state.get("fix_iterations", 0)
