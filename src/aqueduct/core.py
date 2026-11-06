@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -173,6 +174,22 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
             "上一次修复引入了以下新的规范/语法错误，已被门禁整体回退，原 SQL 未变：\n"
             + "\n".join(f"- {m}" for m in rejected_lint)
         )
+
+    # DDL 修复通道（converge-20261103b 实录，2026-11-04）：审查 Critical 锚在
+    # Phase3 的 DDL（如 inc_day 同时出现在普通列与 PARTITIONED BY，建表直接
+    # 报错）时，重写 ETL SQL 修不动目标——2 轮预算全烧空后确定性 halt。
+    # 命中 DDL 锚 → 先走一次 ddl_gen 定向重生成（旧 DDL 全文 + 审查发现原文
+    # 为修复基础），成功就地更新 DDL 并回写交付文件，本轮不消耗 ETL 预算、
+    # 不再叠加 SQL 修复（交回审查复检）；失败保留旧 DDL，回退 ETL 修复路径。
+    ddl_anchored = _ddl_anchored_issues(issues)
+    if (
+        ddl_anchored
+        and state.get("ddl_content")
+        and _try_fix_ddl(state, ddl_anchored, call_llm, extract_sql_block, save_artifact)
+    ):
+        state["_needs_fix_loop"] = False
+        return state
+    # DDL 修复失败（或无 DDL 锚）：errors 已记录，继续走下方 ETL 修复路径
 
     # 组装修复 prompt（与 Phase 4 生成自检共用同一提示词契约）
     # run 9（UI）实录：修复 prompt 注入 DDL——对齐类 Critical（输出别名
@@ -360,6 +377,100 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
     )
 
     return state
+
+
+# 审查发现消息中点名 DDL 的锚词——LLM 审查习惯写「(DDL 建表语句)」「DDL 定义
+# 12 列」，确定性门禁（7c 列对齐）的消息也内嵌 DDL 字段清单；宽松命中后由
+# 人工可读的发现原文驱动重生成，误命中代价仅一次 ddl_gen 调用（有门禁兜底）。
+_DDL_ANCHOR_RE = re.compile(r"\bDDL\b|建表语句|PARTITIONED BY", re.IGNORECASE)
+
+# DDL 定向重生成审计副本计数（state 级，从 1 起：_fix1/_fix2…）
+_DDL_FIX_COUNT_KEY = "_ddl_fix_count"
+
+
+def _ddl_anchored_issues(issues: list) -> list:
+    """筛出消息锚在 DDL 上的审查发现（Critical 优先，全级别均可触发）。"""
+    return [
+        i
+        for i in issues
+        if i.get("severity", "").lower() in ("critical", "error", "warning")
+        and _DDL_ANCHOR_RE.search(i.get("message", ""))
+    ]
+
+
+def _try_fix_ddl(
+    state: WorkflowState,
+    ddl_issues: list,
+    call_llm,
+    extract_sql_block,
+    save_artifact,
+) -> bool:
+    """DDL 定向重生成：审查发现 + 旧 DDL 全文 → ddl_gen → 校验就地更新。
+
+    Returns:
+        True=DDL 已更新（本轮到此为止，交回审查复检）；False=失败
+        （旧 DDL 保留，errors 已记录，调用方回退 ETL 修复路径）。
+    """
+    req_name = state.get("metadata", {}).get("requirement_name", "unknown")
+    old_ddl = state.get("ddl_content", "")
+
+    issues_formatted = "\n".join(
+        f"- [{i.get('severity', 'Unknown')}] {i.get('message', '')}" for i in ddl_issues
+    )
+    prompt = (
+        "你是数据仓库 DDL 修复专家。审查环节发现当前目标表 DDL 存在以下问题，"
+        "请修复后重新输出**完整 DDL**（SQL 代码块包裹，逐表建齐，不要省略任何表）。\n\n"
+        f"## 审查发现的问题\n\n{issues_formatted}\n\n"
+        f"## 当前 DDL（修复基础，在其上修复而非另起炉灶）\n\n"
+        f"```sql\n{old_ddl}\n```\n\n"
+        "要求：只修审查点名的问题，未点名的表/列/注释保持逐字节不变；"
+        "修复后 DDL 必须可直接在 Hive 执行（分区列不得同时出现在普通列定义中）。"
+    )
+
+    try:
+        resp = call_llm(state, "ddl_gen", prompt)
+    except Exception as e:
+        state.setdefault("errors", []).append(f"DDL 定向修复 LLM 调用失败，保留旧 DDL: {e!s}")
+        logger.warning("[task=%s] DDL 定向修复调用失败: %s", req_name, e)
+        return False
+
+    new_ddl = extract_sql_block(resp)
+    # 与 P1-1 一致性兜底同一阈值：>50 字符且含 create table 才算有效产出
+    if len(new_ddl) <= 50 or not re.search(r"create\s+table", new_ddl, re.IGNORECASE):
+        logger.warning(
+            "[task=%s] DDL 定向修复输出无效（%d 字符），保留旧 DDL", req_name, len(new_ddl)
+        )
+        state.setdefault("errors", []).append("DDL 定向修复输出无效，保留旧 DDL")
+        return False
+
+    fix_no = state.get(_DDL_FIX_COUNT_KEY, 0) + 1
+    state[_DDL_FIX_COUNT_KEY] = fix_no
+    # 规范文件回写（与 ETL 修复同语义）：Phase3-表结构.sql 是交付物本体
+    canonical_ddl_file = state.get("ddl_file", "")
+    ddl_path = save_artifact(state, f"Phase3-表结构_fix{fix_no}.sql", new_ddl)
+    state["ddl_content"] = new_ddl
+    if canonical_ddl_file:
+        state["ddl_file"] = canonical_ddl_file
+        try:
+            from .engine.nodes.sql import _resolve_sql_path
+
+            _resolve_sql_path(state, canonical_ddl_file).write_text(new_ddl, encoding="utf-8")
+            logger.info("[task=%s] DDL 定向修复已回写规范文件 %s", req_name, canonical_ddl_file)
+        except Exception:
+            logger.warning(
+                "[task=%s] DDL 规范文件回写失败（审计副本已保存）", req_name, exc_info=True
+            )
+    else:
+        state["ddl_file"] = ddl_path
+
+    logger.info(
+        "[task=%s] DDL 定向修复完成: %d → %d 字符（%d 项 DDL 锚定发现）",
+        req_name,
+        len(old_ddl),
+        len(new_ddl),
+        len(ddl_issues),
+    )
+    return True
 
 
 def _run_pipeline(

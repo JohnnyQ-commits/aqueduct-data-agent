@@ -1516,3 +1516,158 @@ class TestPipelineTaskLogWiring:
         pkg_root = core_mod.__name__.split(".", 1)[0]
         mock_setup.assert_called_once()
         assert mock_setup.call_args.kwargs.get("logger_name") == pkg_root
+
+
+class TestDdlFixChannel:
+    """DDL 修复通道：审查 Critical 锚在 Phase3 DDL 时定向重生成 DDL。
+
+    converge-20261103b 实录（2026-11-04）：唯一存活 Critical 是
+    「inc_day 同时出现在普通列定义与 PARTITIONED BY（同名重复列，
+    建表直接报错）」——缺陷在 Phase3 的 DDL，而修复环只重写 Phase4
+    的 ETL SQL，2 轮预算全烧在修不动的目标上 → 确定性 halt。
+    """
+
+    _DDL_BAD = (
+        "create table dw_demo.dws_order_daily_stat_di (\n"
+        "    inc_day string comment '统计日期',\n"
+        "    order_cnt bigint comment '订单量'\n"
+        ")\n"
+        "PARTITIONED BY (inc_day string comment '分区日期');"
+    )
+    _DDL_GOOD = (
+        "create table dw_demo.dws_order_daily_stat_di (\n"
+        "    order_cnt bigint comment '订单量'\n"
+        ")\n"
+        "PARTITIONED BY (inc_day string comment '分区日期');"
+    )
+
+    @staticmethod
+    def _make_state(**extra) -> dict:
+        state = {
+            "requirement": "test",
+            "mode": "dev",
+            "metadata": {"requirement_name": "test_req"},
+            "errors": [],
+            "artifacts": [],
+            "sql_content": "select order_cnt from dw_demo.dws_order_daily_stat_di",
+            "ddl_content": TestDdlFixChannel._DDL_BAD,
+            "sql_file": "",
+            "_review_issues": [
+                {
+                    "severity": "Critical",
+                    "message": "(DDL 建表语句) inc_day 同时出现在普通列定义与 "
+                    "PARTITIONED BY (inc_day ...) 中，同名重复列，建表直接报错",
+                    "dimension": "规范与影响",
+                }
+            ],
+            "_needs_fix_loop": True,
+            "fix_iterations": 0,
+        }
+        state.update(extra)
+        return state
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact",
+        side_effect=lambda s, n, c: f"output/{n}",
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_ddl_anchored_issue_triggers_ddl_gen(
+        self, mock_llm, mock_extract, _mock_valid, mock_save
+    ):
+        """DDL 锚定 Critical → 走一次 ddl_gen 定向重生成，DDL 就地更新。"""
+        mock_extract.return_value = TestDdlFixChannel._DDL_GOOD
+        calls: list[tuple[str, str]] = []
+        mock_llm.side_effect = lambda st, t, p: calls.append((t, p)) or "```sql\n...```"
+
+        state = self._make_state()
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            result = _run_fix_loop(state)
+
+        ddl_calls = [c for c in calls if c[0] == "ddl_gen"]
+        assert len(ddl_calls) == 1, "DDL 锚定问题必须恰好走 1 次 DDL 定向重生成"
+        prompt = ddl_calls[0][1]
+        assert "inc_day" in prompt and "PARTITIONED BY" in prompt, "审查发现原文进 prompt"
+        assert self._DDL_BAD in prompt, "旧 DDL 全文进 prompt（修复基础）"
+        assert result["ddl_content"] == self._DDL_GOOD, "DDL 更新为新内容"
+        saved_names = [c.args[1] for c in mock_save.call_args_list]
+        assert any("Phase3-表结构_fix1.sql" in n for n in saved_names), "旧 DDL 留审计副本"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact",
+        side_effect=lambda s, n, c: f"output/{n}",
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_ddl_fix_does_not_consume_etl_budget(
+        self, mock_llm, mock_extract, _mock_valid, _mock_save
+    ):
+        """DDL 定向修复不消耗 ETL 修复轮预算（fix_iterations 保持 0）。"""
+        mock_extract.return_value = TestDdlFixChannel._DDL_GOOD
+        mock_llm.side_effect = lambda st, t, p: "```sql\n...```"
+
+        state = self._make_state()
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            result = _run_fix_loop(state)
+
+        assert result["fix_iterations"] == 0, "DDL 修复不动 ETL 预算"
+        assert result["_needs_fix_loop"] is False, "本轮终止，交回审查复检"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact",
+        side_effect=lambda s, n, c: f"output/{n}",
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_etl_only_issues_skip_ddl_channel(
+        self, mock_llm, mock_extract, _mock_valid, _mock_save
+    ):
+        """纯 ETL 问题（无 DDL 锚）→ 不触发 DDL 通道（回归防护）。"""
+        mock_extract.return_value = "select order_cnt from t"
+        calls: list[tuple[str, str]] = []
+        mock_llm.side_effect = lambda st, t, p: calls.append((t, p)) or "select order_cnt from t"
+
+        state = self._make_state(
+            ddl_content=self._DDL_GOOD,
+            _review_issues=[
+                {
+                    "severity": "Critical",
+                    "message": "SELECT * 违规 (line 1)",
+                    "dimension": "规范",
+                }
+            ],
+        )
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            _run_fix_loop(state)
+
+        assert not any(c[0] == "ddl_gen" for c in calls), "无 DDL 锚不得触发 DDL 通道"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact",
+        side_effect=lambda s, n, c: f"output/{n}",
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_ddl_fix_failure_keeps_old_ddl_and_falls_through(
+        self, mock_llm, mock_extract, _mock_valid, _mock_save
+    ):
+        """DDL 重生成失败（无效输出/异常）→ 保留旧 DDL，回退 ETL 修复路径。"""
+        mock_extract.return_value = ""
+        calls: list[tuple[str, str]] = []
+        mock_llm.side_effect = lambda st, t, p: calls.append((t, p)) or "抱歉，信息不足无法生成 DDL"
+
+        state = self._make_state()
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            result = _run_fix_loop(state)
+
+        assert result["ddl_content"] == self._DDL_BAD, "失败保留旧 DDL"
+        assert any("DDL 定向修复" in e for e in result["errors"]), "失败记录 errors"
+        assert any(c[0] == "sql_fix" for c in calls), "回退 ETL 修复路径继续本轮"
