@@ -148,8 +148,11 @@ class Settings(BaseSettings):
     )
 
     max_fix_iterations: int = Field(
-        default=2,
-        description="审查→修复循环最大迭代次数。",
+        default=3,
+        description=(
+            "审查→修复循环最大迭代次数。converge-20261103 实录：C4→C2→C1 "
+            "收敛中 halt——2 轮烧完时只剩 1 个 Critical，第 3 轮就能活过来。"
+        ),
     )
 
     review_parse_oracle: bool = Field(
