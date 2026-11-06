@@ -181,15 +181,18 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
     # 命中 DDL 锚 → 先走一次 ddl_gen 定向重生成（旧 DDL 全文 + 审查发现原文
     # 为修复基础），成功就地更新 DDL 并回写交付文件，本轮不消耗 ETL 预算、
     # 不再叠加 SQL 修复（交回审查复检）；失败保留旧 DDL，回退 ETL 修复路径。
+    # 每管道至多 1 次（converge-20261104 跑飞实录：DDL 不变量不递增预算，
+    # 锚词过宽命中「SELECT vs DDL」类 SQL 侧缺陷 → 审查→DDL 修复无界循环）。
     ddl_anchored = _ddl_anchored_issues(issues)
     if (
         ddl_anchored
         and state.get("ddl_content")
+        and state.get(_DDL_FIX_COUNT_KEY, 0) < 1
         and _try_fix_ddl(state, ddl_anchored, call_llm, extract_sql_block, save_artifact)
     ):
         state["_needs_fix_loop"] = False
         return state
-    # DDL 修复失败（或无 DDL 锚）：errors 已记录，继续走下方 ETL 修复路径
+    # DDL 修复失败（或无 DDL 锚/已用尽）：errors 已记录，继续走下方 ETL 修复路径
 
     # 组装修复 prompt（与 Phase 4 生成自检共用同一提示词契约）
     # run 9（UI）实录：修复 prompt 注入 DDL——对齐类 Critical（输出别名
@@ -379,10 +382,11 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
     return state
 
 
-# 审查发现消息中点名 DDL 的锚词——LLM 审查习惯写「(DDL 建表语句)」「DDL 定义
-# 12 列」，确定性门禁（7c 列对齐）的消息也内嵌 DDL 字段清单；宽松命中后由
-# 人工可读的发现原文驱动重生成，误命中代价仅一次 ddl_gen 调用（有门禁兜底）。
-_DDL_ANCHOR_RE = re.compile(r"\bDDL\b|建表语句|PARTITIONED BY", re.IGNORECASE)
+# 审查发现消息中「DDL 自身缺陷」的锚词——converge-20261104 跑飞实录：
+# 裸 \bDDL\b 会命中「SELECT 输出列 vs DDL」类 SQL 侧缺陷（DDL 是权威、
+# 缺陷在 SELECT 列表），DDL 通道被反复误触发。只认真正指向建表侧的信号：
+# 「建表语句/建表直接报错」「PARTITIONED BY」「重复列」。
+_DDL_ANCHOR_RE = re.compile(r"建表|PARTITIONED\s+BY|重复列", re.IGNORECASE)
 
 # DDL 定向重生成审计副本计数（state 级，从 1 起：_fix1/_fix2…）
 _DDL_FIX_COUNT_KEY = "_ddl_fix_count"
@@ -441,6 +445,13 @@ def _try_fix_ddl(
             "[task=%s] DDL 定向修复输出无效（%d 字符），保留旧 DDL", req_name, len(new_ddl)
         )
         state.setdefault("errors", []).append("DDL 定向修复输出无效，保留旧 DDL")
+        return False
+
+    # 零改动防护（converge-20261104 跑飞实录）：模型原样吐回 DDL 时若照单
+    # 接受，审查会再次报同样的 DDL 缺陷 → 无界循环。逐字节相同 = 没修。
+    if new_ddl.strip() == old_ddl.strip():
+        logger.warning("[task=%s] DDL 定向修复零改动（与原 DDL 相同），视为失败", req_name)
+        state.setdefault("errors", []).append("DDL 定向修复零改动（与原 DDL 相同）")
         return False
 
     fix_no = state.get(_DDL_FIX_COUNT_KEY, 0) + 1

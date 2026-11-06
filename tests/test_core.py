@@ -1671,3 +1671,86 @@ class TestDdlFixChannel:
         assert result["ddl_content"] == self._DDL_BAD, "失败保留旧 DDL"
         assert any("DDL 定向修复" in e for e in result["errors"]), "失败记录 errors"
         assert any(c[0] == "sql_fix" for c in calls), "回退 ETL 修复路径继续本轮"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact",
+        side_effect=lambda s, n, c: f"output/{n}",
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_ddl_fix_zero_change_rejected(self, mock_llm, mock_extract, _mock_valid, _mock_save):
+        """原样吐回 DDL（零改动）→ 视为失败，回退 ETL 路径（防无界循环）。
+
+        converge-20261104 跑飞实录：模型返回与旧 DDL 逐字节相同的 727 字符，
+        被照单接受 → 审查再次报同一缺陷 → 审查→DDL 修复无界循环 1.5h。
+        """
+        mock_extract.return_value = TestDdlFixChannel._DDL_BAD
+        calls: list[tuple[str, str]] = []
+        mock_llm.side_effect = lambda st, t, p: calls.append((t, p)) or "```sql\n...```"
+
+        state = self._make_state()
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            result = _run_fix_loop(state)
+
+        assert result["ddl_content"] == self._DDL_BAD, "零改动不更新 DDL"
+        assert any("零改动" in e for e in result["errors"])
+        assert any(c[0] == "sql_fix" for c in calls), "回退 ETL 修复路径"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact",
+        side_effect=lambda s, n, c: f"output/{n}",
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_ddl_channel_at_most_once(self, mock_llm, mock_extract, _mock_valid, _mock_save):
+        """每管道至多 1 次 DDL 定向修复——第二次 DDL 锚定发现直接回退 ETL。"""
+        mock_extract.return_value = TestDdlFixChannel._DDL_GOOD
+        calls: list[tuple[str, str]] = []
+        mock_llm.side_effect = lambda st, t, p: calls.append((t, p)) or "select 1"
+
+        state = self._make_state(_ddl_fix_count=1)  # 已用过 DDL 通道
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            _run_fix_loop(state)
+
+        assert not any(c[0] == "ddl_gen" for c in calls), "已用尽 DDL 预算不得再触发"
+        assert any(c[0] == "sql_fix" for c in calls), "直接走 ETL 修复"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact",
+        side_effect=lambda s, n, c: f"output/{n}",
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_sql_vs_ddl_message_does_not_trigger_channel(
+        self, mock_llm, mock_extract, _mock_valid, _mock_save
+    ):
+        """「SELECT 输出列 vs DDL」类 SQL 侧缺陷不得误触发 DDL 通道。
+
+        converge-20261104 跑飞实录：裸「DDL」锚词命中对齐类发现（DDL 是权威、
+        缺陷在 SELECT 列表），DDL 通道反复误触发。
+        """
+        mock_extract.return_value = TestDdlFixChannel._DDL_GOOD
+        calls: list[tuple[str, str]] = []
+        mock_llm.side_effect = lambda st, t, p: calls.append((t, p)) or "select 1"
+
+        state = self._make_state(
+            _review_issues=[
+                {
+                    "severity": "Critical",
+                    "message": "(最外层 SELECT vs DDL) 目标表 DDL 定义了 5 个非分区列"
+                    "（含 customer_code_valid），但 SQL 仅产出 4 列，列数与顺序不匹配",
+                    "dimension": "对齐",
+                }
+            ]
+        )
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            _run_fix_loop(state)
+
+        assert not any(c[0] == "ddl_gen" for c in calls), "SQL 侧缺陷不得触发 DDL 通道"
+        assert any(c[0] == "sql_fix" for c in calls)
