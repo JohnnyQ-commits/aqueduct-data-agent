@@ -606,3 +606,46 @@ class TestNodeReportGate:
         # 交付物事实仍在（骨架填空需要素材），但不含审查/域知识等无关输入
         assert "SELECT 1" in skeleton_prompt
         assert "审查通过" not in skeleton_prompt
+
+
+class TestPhase1SubstanceContract:
+    """P4 第二刀（after-p4 实录）：Phase1 勘误查实质不查标题。
+
+    greenfield 方案实质做了逐字段勘误（「已逐字段比对元数据」+ array 类型
+    一单多行警示 + 分区字段名缺失挂待确认），但没写「字段语义勘误」章节
+    标题——被 shape 门禁判 fail，定向重生成也修不回（LLM 认为自己已勘误）。
+    与 Phase2 同款：勘误实质在场即放行，章节组织交还模型。
+    """
+
+    PERSONALIZED_PHASE1 = """# 需求理解摘要：订单日活统计
+
+基于订单明细表 `dwd_order_info_di`，按天产出订单日活统计指标，落地至 `dm.dws_order_daily_stat_di`（ORC，inc_day 分区）。
+
+## 数据来源核对（已逐字段比对元数据，非凭记忆）
+
+| 角色 | 表 | 核对结论 |
+|------|-----|----------|
+| 主表 | `dwd_order_info_di` | ✅ 已核对。`waybill_no` 为 array 类型，一单可能多行，去重必须先于金额聚合 |
+| 辅表 | `dim_customer_info_df` | ✅ 已核对，但分区字段名未在元数据中体现（见待确认 4） |
+
+### 待确认问题
+见上文各「待确认」编号。
+
+## 指标口径
+order_count / customer_count / gmv / avg_order_amount。
+"""
+
+    def test_personalized_phase1_with_evidence_passes(self):
+        """实质勘误（逐字段比对 + 类型警示 + 字段缺失挂起）在场 → 无缺章。"""
+        assert validate_structure("Phase1-需求理解摘要.md", self.PERSONALIZED_PHASE1) == []
+
+    def test_no_correction_evidence_still_flagged(self):
+        """无任何勘误实质（也没写勘误章）→ 照报缺失。"""
+        doc = "- 目标表: dm.t\n\n### 待确认问题\n无\n"
+        missing = validate_structure("Phase1-需求理解摘要.md", doc)
+        assert "字段语义勘误" in missing
+
+    def test_heading_style_still_passes(self):
+        """传统标题写法照常通过（向后兼容）。"""
+        doc = "- 目标表: dm.t\n\n### 待确认问题\n无\n\n### 字段语义勘误\n需求字段表述与实证一致，无勘误\n"
+        assert validate_structure("Phase1-需求理解摘要.md", doc) == []

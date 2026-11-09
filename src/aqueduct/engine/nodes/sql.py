@@ -277,6 +277,45 @@ def _self_check_fix(state: WorkflowState) -> None:
                 )
                 return
 
+        # 第二十三刀（after-p4 实录）：破坏性修复守护——ERROR 清零不等于
+        # 修复更好。fixeffort 通道实录：sql_fix 修 linter ERROR 时把需求
+        # 点名的事实表全换成清单外 `_df` 变体（9552→2757 字符），ERROR
+        # 归零但核心取数逻辑被切除。与幻觉表重生成同款双守护：
+        # 长度腰斩拒（丢逻辑嫌疑）+ 需求点名表被删拒（需求文档是源表最高
+        # 权威，第二十二刀豁免只守生成首版，自检/修复环同一标准）。
+        if len(fixed_sql) < len(sql_content) * 0.5:
+            logger.warning(
+                "[task=%s] 生成自检: 修复输出过短（%d < 原 %d 一半），疑似丢逻辑，保持原 SQL",
+                req_name,
+                len(fixed_sql),
+                len(sql_content),
+            )
+            return
+        from .requirement import _extract_table_names
+
+        _required = _extract_table_names(state.get("requirement", ""))
+        if _required:
+            # fixed_sql 引用、但既不在原 SQL 也不在需求点名中的 FROM/JOIN 表
+            # 无法静态判"删"——这里判的是"原 SQL 引用的需求点名表，修复后
+            # 是否仍被引用"（被删 = 切核心逻辑）
+            _orig_refs = {m.group(1).lower() for m in _RE_TABLE_REF.finditer(sql_content)}
+            _fixed_refs = {m.group(1).lower() for m in _RE_TABLE_REF.finditer(fixed_sql)}
+            _fixed_bare = {r.split(".")[-1] for r in _fixed_refs}
+            _dropped_required = [
+                t
+                for t in _required
+                if (t.lower() in _orig_refs or t.lower().split(".")[-1] in _orig_refs)
+                and t.lower() not in _fixed_refs
+                and t.lower().split(".")[-1] not in _fixed_bare
+            ]
+            if _dropped_required:
+                logger.warning(
+                    "[task=%s] 生成自检: 修复丢失需求点名表（%s），疑似切核心逻辑，保持原 SQL",
+                    req_name,
+                    "、".join(_dropped_required),
+                )
+                return
+
         # 试接受：审计副本 + 规范文件回写（Phase4-*.sql 是交付物本体）+ 复检
         save_artifact(state, f"Phase4-{req_name}_selffix{round_no}.sql", fixed_sql)
         state["sql_content"] = fixed_sql

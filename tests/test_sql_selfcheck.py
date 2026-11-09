@@ -1312,3 +1312,131 @@ class TestFixPromptDdlContent:
         assert mock_build.call_args.kwargs.get("ddl_content") == ddl, (
             "修复环必须把 state.ddl_content 传进修复 prompt（列名权威锚点）"
         )
+
+
+class TestSelfCheckGuards:
+    """第二十三刀（after-p4 实录）：自检修复的破坏性输出守护。
+
+    fixeffort 通道修 linter ERROR 时，sql_fix 把需求点名的事实表全换成
+    清单外 `_df` 变体（9552→2757 字符，-71%），ERROR 清零但核心取数逻辑
+    被切除——接受门禁只看 ERROR 数守不住"修复比缺陷更糟"的形态。
+    与幻觉表重生成同款双守护：长度腰斩拒 + 需求点名表被删拒。
+    """
+
+    _SQL = (
+        "-- 需求: 库存周转\n"
+        "insert overwrite table dw.t partition (inc_day = '${bizdate}')\n"
+        "select\n    s.warehouse_id,\n    s.sku_id,\n    sum(case when s.inc_day = '${bizdate}' then s.qty else 0 end) as daily_outbound,\n"
+        "    sum(s.qty) as outbound_7d_sum\n"
+        "from dwd_inventory_snapshot_di s\n"
+        "left join dwd_stock_movement_di m on s.sku_id = m.sku_id and m.inc_day = '${bizdate}'\n"
+        "where s.inc_day = '${bizdate}'\n"
+        "group by s.warehouse_id, s.sku_id\n;"
+    )
+    # "修复"版：ERROR 清零但需求表被换成 dim 表（幻觉变体），长度腰斩
+    _BAD_FIX = (
+        "-- 需求: 库存周转\n"
+        "insert overwrite table dw.t partition (inc_day = '${bizdate}')\n"
+        "select warehouse_id, sku_id from dim_sku_info_df where inc_day = '${bizdate}';"
+    )
+
+    @staticmethod
+    def _guard_state(tmp_path: Path) -> dict:
+        canonical = tmp_path / "Phase4-test.sql"
+        canonical.write_text(TestSelfCheckGuards._SQL, encoding="utf-8")
+        return {
+            "requirement": "库存周转分析，源表 dwd_inventory_snapshot_di 与 dwd_stock_movement_di",
+            "mode": "dev",
+            "metadata": {"requirement_name": "test"},
+            "errors": [],
+            "artifacts": [],
+            "sql_content": TestSelfCheckGuards._SQL,
+            "sql_file": "output/test/Phase4-test.sql",
+            "validation_result": _vr("除法未判零"),
+            "table_schemas": {"dim_sku_info_df": "-- 维表"},
+        }
+
+    def test_fix_dropping_required_tables_rejected(self, tmp_path, fresh_settings, monkeypatch):
+        """修复把需求点名表换掉/删掉 → 回退原 SQL（ERROR 数不是唯一接受标准）。"""
+        monkeypatch.setenv("AQUEDUCT_SQL_SELF_FIX_ROUNDS", "1")
+        state = self._guard_state(tmp_path)
+        canonical = tmp_path / "Phase4-test.sql"
+        # 复检清零——若无新守护，坏修复会因"ERROR 下降"被接受
+        saved, _validate_calls, fake_validate = TestSelfCheckFix._patches(
+            tmp_path, [{"issues": []}]
+        )
+
+        with (
+            patch(
+                "src.aqueduct.engine.nodes.sql.call_llm",
+                return_value=f"```sql\n{self._BAD_FIX}\n```",
+            ),
+            patch("src.aqueduct.engine.nodes.sql.extract_sql_block", return_value=self._BAD_FIX),
+            patch("src.aqueduct.engine.nodes.sql.is_valid_sql", return_value=True),
+            patch("src.aqueduct.engine.nodes.sql._auto_validate", side_effect=fake_validate),
+            patch(
+                "src.aqueduct.engine.nodes.sql.save_artifact",
+                side_effect=lambda st, name, content: saved.append(name) or "",
+            ),
+            patch("src.aqueduct.engine.nodes.sql._resolve_sql_path", return_value=canonical),
+        ):
+            _self_check_fix(state)
+
+        assert state["sql_content"] == self._SQL
+        assert canonical.read_text(encoding="utf-8") == self._SQL
+
+    def test_fix_halving_length_rejected(self, tmp_path, fresh_settings, monkeypatch):
+        """修复输出长度腰斩（丢逻辑嫌疑）→ 回退原 SQL，即使 ERROR 清零。"""
+        monkeypatch.setenv("AQUEDUCT_SQL_SELF_FIX_ROUNDS", "1")
+        state = self._guard_state(tmp_path)
+        state["requirement"] = "普通需求"  # 无需求点名表——只触发长度守护
+        canonical = tmp_path / "Phase4-test.sql"
+        saved, _validate_calls, fake_validate = TestSelfCheckFix._patches(
+            tmp_path, [{"issues": []}]
+        )
+
+        with (
+            patch(
+                "src.aqueduct.engine.nodes.sql.call_llm",
+                return_value=f"```sql\n{self._BAD_FIX}\n```",
+            ),
+            patch("src.aqueduct.engine.nodes.sql.extract_sql_block", return_value=self._BAD_FIX),
+            patch("src.aqueduct.engine.nodes.sql.is_valid_sql", return_value=True),
+            patch("src.aqueduct.engine.nodes.sql._auto_validate", side_effect=fake_validate),
+            patch(
+                "src.aqueduct.engine.nodes.sql.save_artifact",
+                side_effect=lambda st, name, content: saved.append(name) or "",
+            ),
+            patch("src.aqueduct.engine.nodes.sql._resolve_sql_path", return_value=canonical),
+        ):
+            _self_check_fix(state)
+
+        assert state["sql_content"] == self._SQL
+
+    def test_legit_fix_still_accepted(self, tmp_path, fresh_settings, monkeypatch):
+        """正常修复（保留全部表、长度近似）→ 照常接受（守护不误伤）。"""
+        monkeypatch.setenv("AQUEDUCT_SQL_SELF_FIX_ROUNDS", "1")
+        state = self._guard_state(tmp_path)
+        canonical = tmp_path / "Phase4-test.sql"
+        good_fix = self._SQL.replace("sum(s.qty)", "coalesce(sum(s.qty),0)")
+        saved, _validate_calls, fake_validate = TestSelfCheckFix._patches(
+            tmp_path, [{"issues": []}]
+        )
+
+        with (
+            patch(
+                "src.aqueduct.engine.nodes.sql.call_llm", return_value=f"```sql\n{good_fix}\n```"
+            ),
+            patch("src.aqueduct.engine.nodes.sql.extract_sql_block", return_value=good_fix),
+            patch("src.aqueduct.engine.nodes.sql.is_valid_sql", return_value=True),
+            patch("src.aqueduct.engine.nodes.sql._auto_validate", side_effect=fake_validate),
+            patch(
+                "src.aqueduct.engine.nodes.sql.save_artifact",
+                side_effect=lambda st, name, content: saved.append(name) or "",
+            ),
+            patch("src.aqueduct.engine.nodes.sql._resolve_sql_path", return_value=canonical),
+        ):
+            _self_check_fix(state)
+
+        assert state["sql_content"] == good_fix
+        assert canonical.read_text(encoding="utf-8") == good_fix
