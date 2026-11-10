@@ -7,6 +7,7 @@ export default function CreateRun() {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<"edit" | "preview">("edit");
   const [error, setError] = useState("");
+  const [drag, setDrag] = useState(false);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
@@ -65,10 +66,30 @@ export default function CreateRun() {
           </div>
         )}
       </div>
+      <div
+        className={`dropzone${drag ? " drag" : ""}`}
+        onClick={() => fileRef.current?.click()}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDrag(true);
+        }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={async (e) => {
+          e.preventDefault();
+          setDrag(false);
+          const f = e.dataTransfer.files?.[0];
+          if (f) setText(await f.text());
+        }}
+      >
+        ⬆ 拖拽 .md / .txt 需求文档到此处，或点击选择文件
+      </div>
       {error && <div className="banner err" style={{ marginTop: 12 }}>{error}</div>}
-      <div style={{ marginTop: 16, display: "flex", gap: 12 }}>
-        <button className="btn primary" disabled={busy} onClick={submit}>
-          {busy ? "提交中…" : "开始运行"}
+      <div style={{ marginTop: 16, display: "flex", gap: 12, alignItems: "center" }}>
+        <span style={{ fontSize: 11, color: "var(--text-dim)" }}>
+          预计 5–10 分钟 · 7 阶段管道 · 15 个交付物
+        </span>
+        <button className="btn primary" disabled={busy} onClick={submit} style={{ marginLeft: "auto" }}>
+          {busy ? "提交中…" : "⚡ 开始运行"}
         </button>
       </div>
     </div>

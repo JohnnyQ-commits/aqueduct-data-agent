@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import Badge from "../components/Badge";
+import LogBox from "../components/LogBox";
 import MarkdownView from "../components/MarkdownView";
 import QACard from "../components/QACard";
 import Stepper from "../components/Stepper";
@@ -9,7 +10,7 @@ import { useRunStream } from "../hooks/useRunStream";
 import type { RunSummary } from "../types";
 import LineageView from "./LineageView";
 
-type Tab = "artifacts" | "lineage";
+type Tab = "artifacts" | "lineage" | "report";
 
 export default function RunDetail() {
   const { name = "" } = useParams();
@@ -74,6 +75,7 @@ export default function RunDetail() {
       {live && !live.result && (
         <div style={{ margin: "16px 0" }}>
           <Stepper idx={live.idx} status={live.status} />
+          <LogBox name={decoded} live={live.status === "running"} />
         </div>
       )}
 
@@ -105,6 +107,9 @@ export default function RunDetail() {
             <button className={`tab${tab === "lineage" ? " active" : ""}`} onClick={() => setTab("lineage")}>
               血缘图
             </button>
+            <button className={`tab${tab === "report" ? " active" : ""}`} onClick={() => setTab("report")}>
+              运行报告
+            </button>
           </div>
           {tab === "artifacts" && (
             <div style={{ display: "flex", gap: 16, marginTop: 12 }}>
@@ -128,6 +133,40 @@ export default function RunDetail() {
             </div>
           )}
           {tab === "lineage" && <LineageView name={decoded} />}
+          {tab === "report" && live?.result && (
+            <div className="card" style={{ marginTop: 12, lineHeight: 1.9 }}>
+              {live.result.degradations.length > 0 && (
+                <div className="banner warn" style={{ marginBottom: 12 }}>
+                  <b>⚠ {live.result.degradations.length} 项降级提示</b>
+                  {live.result.degradations.map((d, i) => (
+                    <div key={i}>{d}</div>
+                  ))}
+                </div>
+              )}
+              <h4 style={{ margin: "8px 0 4px" }}>管道耗时</h4>
+              <div>
+                全程{" "}
+                <span style={{ color: "var(--accent)", fontFamily: "monospace" }}>
+                  {live.duration_seconds != null ? `${live.duration_seconds.toFixed(1)}s` : "—"}
+                </span>
+              </div>
+              <h4 style={{ margin: "12px 0 4px" }}>校验摘要</h4>
+              <div>
+                交付物 <span style={{ color: "var(--accent)", fontFamily: "monospace" }}>{live.result.artifacts.length}</span>{" "}
+                个 · 错误{" "}
+                <span style={{ color: "var(--accent)", fontFamily: "monospace" }}>{live.result.errors.length}</span>{" "}
+                条 · 结果{" "}
+                <span style={{ color: "var(--accent)", fontFamily: "monospace" }}>
+                  {live.result.success && !live.result.halted ? "成功" : "终止"}
+                </span>
+              </div>
+            </div>
+          )}
+          {tab === "report" && !live?.result && (
+            <div className="card" style={{ marginTop: 12, color: "var(--text-dim)" }}>
+              运行报告在管道完成后生成；历史运行暂不支持报告 Tab（只读产物预览见「交付物」）。
+            </div>
+          )}
         </div>
       )}
     </div>

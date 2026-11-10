@@ -34,7 +34,7 @@ describe("RunDetail (current, waiting_confirm)", () => {
     renderAt("%E9%9C%80%E6%B1%82X"); // 需求X
     expect(await screen.findByText("Phase 1 需求理解确认")).toBeInTheDocument();
     expect(screen.getByText("Q1. Q1")).toBeInTheDocument(); // label 含编号前缀
-    expect(screen.getByText("1. 需求理解")).toBeInTheDocument(); // stepper（步骤带序号）
+    expect(screen.getByText("需求理解")).toBeInTheDocument(); // 图形步骤条 stage-name
     // 需求原文面板：markdown 渲染，"# 需求X" 变为一级标题
     expect(screen.getByRole("heading", { level: 1, name: "需求X" })).toBeInTheDocument();
   });

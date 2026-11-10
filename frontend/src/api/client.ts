@@ -1,4 +1,4 @@
-import type { CurrentRun, LineagePayload, RunSummary } from "../types";
+import type { CurrentRun, LineagePayload, LogTail, RunSummary } from "../types";
 
 async function j<T>(resp: Response): Promise<T> {
   if (!resp.ok) {
@@ -25,6 +25,10 @@ export const api = {
     }).then((r) => j<{ accepted: boolean }>(r)),
   lineage: (name: string) =>
     fetch(`/api/runs/${encodeURIComponent(name)}/lineage`).then((r) => j<LineagePayload>(r)),
+  logs: (name: string, tail = 200) =>
+    fetch(`/api/runs/${encodeURIComponent(name)}/logs?tail=${tail}`).then((r) =>
+      j<LogTail>(r),
+    ),
   artifact: (name: string, file: string) =>
     fetch(
       `/api/runs/${encodeURIComponent(name)}/artifacts/${file

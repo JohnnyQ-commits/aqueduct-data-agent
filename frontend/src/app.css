@@ -30,13 +30,48 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 "Seg
   background: var(--panel-2); color: var(--text); cursor: pointer; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; /* 同上：accent 底对比白 */ font-weight: 600; }
 
-.stepper { display: flex; gap: 4px; }
-.step { flex: 1; text-align: center; font-size: 12px; padding: 8px 0; color: var(--text-dim);
-  border-bottom: 2px solid var(--border); }
-.step.done { color: var(--ok); border-color: var(--ok); }
-.step.active { color: var(--accent); border-color: var(--accent); animation: pulse 1.2s infinite; }
-.step.error { color: var(--err); border-color: var(--err); }
+/* 图形化步骤条（原型 .pipeline 形态） */
+.stepper { display: flex; align-items: flex-start; padding: 12px 8px; }
+.stage { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: 1; position: relative; }
+.stage:not(:last-child)::after { content: ""; position: absolute; top: 15px; left: calc(50% + 18px);
+  width: calc(100% - 36px); height: 2px; background: var(--border); }
+.stage.done:not(:last-child)::after { background: var(--ok); }
+.stage.active:not(:last-child)::after { background: linear-gradient(90deg, var(--accent), var(--border)); }
+.stage-icon { width: 32px; height: 32px; border-radius: 50%; border: 2px solid var(--border);
+  background: var(--panel); display: flex; align-items: center; justify-content: center;
+  font-size: 13px; color: var(--text-dim); z-index: 1; }
+.stage.done .stage-icon { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent);
+  color: var(--ok); }
+.stage.active .stage-icon { border-color: var(--accent); color: var(--accent);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 15%, transparent); animation: pulse 1.6s infinite; }
+.stage.error .stage-icon { border-color: var(--err); background: color-mix(in srgb, var(--err) 12%, transparent);
+  color: var(--err); }
+.stage-name { font-size: 12px; color: var(--text-dim); }
+.stage.done .stage-name { color: var(--ok); }
+.stage.active .stage-name { color: var(--accent); font-weight: 600; }
 @keyframes pulse { 50% { opacity: 0.55; } }
+
+/* 实时日志面板（原型 .logbox 形态，按级别着色） */
+.logbox { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 12px 14px; font-size: 12px; line-height: 1.9; max-height: 220px; overflow-y: auto;
+  white-space: pre-wrap; word-break: break-all; }
+.logbox .lv-INFO { color: var(--accent); }
+.logbox .lv-WARNING { color: var(--warn); }
+.logbox .lv-ERROR { color: var(--err); }
+.logbox .lv-dim { color: var(--text-dim); }
+
+/* 侧栏引擎状态点（原型 .s-status 形态） */
+.s-status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block;
+  background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.status-dot.busy { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
+.status-dot.err { background: var(--err); box-shadow: 0 0 6px var(--err); }
+.s-sub { font-size: 11px; color: var(--text-dim); padding: 0 8px; margin-top: -10px; }
+
+/* 新建页拖拽区（原型 .dropzone 形态） */
+.dropzone { margin-top: 12px; border: 1.5px dashed var(--border); border-radius: var(--radius);
+  padding: 13px; text-align: center; color: var(--text-dim); font-size: 12px; cursor: pointer; }
+.dropzone:hover, .dropzone.drag { border-color: var(--accent); color: var(--accent); }
 
 .banner.err { border: 1px solid var(--err); color: var(--err); background: color-mix(in srgb, var(--err) 10%, transparent);
   border-radius: var(--radius); padding: 12px 16px; }

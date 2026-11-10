@@ -24,13 +24,13 @@ describe("CreateRun", () => {
     fireEvent.change(screen.getByPlaceholderText("在此粘贴需求文档内容（markdown）…"), {
       target: { value: "# 标题" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "开始运行" }));
+    fireEvent.click(screen.getByRole("button", { name: /开始运行/ }));
     await waitFor(() => expect(createRun).toHaveBeenCalledWith("# 标题"));
   });
 
   it("blocks empty submit", async () => {
     renderPage();
-    fireEvent.click(screen.getByRole("button", { name: "开始运行" }));
+    fireEvent.click(screen.getByRole("button", { name: /开始运行/ }));
     expect(createRun).not.toHaveBeenCalled();
     expect(await screen.findByText("需求内容不能为空")).toBeInTheDocument();
   });

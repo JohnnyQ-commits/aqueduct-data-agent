@@ -29,6 +29,10 @@ export interface RunResult {
   artifacts: string[];
 }
 
+export interface LogTail {
+  lines: string[];
+}
+
 export interface CurrentRun {
   exists: boolean;
   name: string;
