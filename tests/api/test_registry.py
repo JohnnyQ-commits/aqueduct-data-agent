@@ -144,3 +144,25 @@ def test_scan_recovers_business_title_and_digest(fresh_registry, tmp_path):
     item = runs["ui-test-run12"]
     assert item["title"] == "网点每日收派件汇总"
     assert item["digest"].startswith("网点运营侧需要每日观察")
+
+
+def test_scan_derives_duration_from_task_log(fresh_registry, tmp_path):
+    """列表/详情展示运行耗时——从 task log 首尾时间戳推导（原型列表有时长列）。
+
+    历史运行无内存会话，耗时只能读日志；解析不到（日志无时间戳/单行）返回 None。
+    """
+    _make_run(tmp_path, "run_t", with_report=True)
+    (tmp_path / "run_t" / "task.2026-10-28.log").write_text(
+        "2026-10-28 09:15:20 [INFO] start\n"
+        "2026-10-28 09:23:26 [INFO] end\n",
+        encoding="utf-8",
+    )
+    item = {r["name"]: r for r in reg.scan_run_dirs()}["run_t"]
+    assert item["duration_seconds"] == 486.0  # 8m6s
+
+
+def test_scan_duration_none_when_unparseable(fresh_registry, tmp_path):
+    _make_run(tmp_path, "run_u", with_report=False)
+    (tmp_path / "run_u" / "task.2026-10-28.log").write_text("no timestamps\n", encoding="utf-8")
+    item = {r["name"]: r for r in reg.scan_run_dirs()}["run_u"]
+    assert item["duration_seconds"] is None

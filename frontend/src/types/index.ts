@@ -15,6 +15,7 @@ export interface RunSummary {
   created_at: string;
   artifact_count: number;
   artifacts: string[];
+  duration_seconds?: number | null;
   current: boolean;
 }
 

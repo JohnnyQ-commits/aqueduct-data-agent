@@ -18,7 +18,6 @@ export default function LogBox({ name, live, height = 8 }: { name: string; live:
   const boxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!live) return;
     let cancelled = false;
     const tick = async () => {
       try {
@@ -29,6 +28,7 @@ export default function LogBox({ name, live, height = 8 }: { name: string; live:
       }
     };
     void tick();
+    if (!live) return; // 历史运行只拉一次
     const timer = setInterval(tick, 2000);
     return () => {
       cancelled = true;
@@ -41,7 +41,6 @@ export default function LogBox({ name, live, height = 8 }: { name: string; live:
     if (box) box.scrollTop = box.scrollHeight;
   }, [lines]);
 
-  if (!live) return null;
   return (
     <div className="logbox" ref={boxRef}>
       {lines.length === 0

@@ -4,6 +4,20 @@ import { api } from "../api/client";
 import Badge from "../components/Badge";
 import type { RunSummary } from "../types";
 
+/** 耗时格式：6m42s / 38s / —。 */
+function fmtDuration(sec: number | null | undefined): string {
+  if (sec == null) return "—";
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  if (m === 0) return `${s}s`;
+  return `${m}m${String(s).padStart(2, "0")}s`;
+}
+
+function fmtTime(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+}
+
 export default function RunList() {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
 
@@ -13,47 +27,39 @@ export default function RunList() {
 
   return (
     <div>
-      <h2>运行记录</h2>
+      <div className="list-head">
+        <h2>运行记录</h2>
+        <span className="sub">每次需求开发 = 一条运行记录，点击查看详情</span>
+      </div>
       {runs === null ? (
         <p>加载中…</p>
       ) : runs.length === 0 ? (
-        <div className="card">还没有运行记录——点左侧「＋ 新建运行」提交第一份需求文档。</div>
+        <div className="panel" style={{ padding: 24, color: "var(--text-dim)" }}>
+          还没有运行记录——点左侧「＋ 新建运行」提交第一份需求文档。
+        </div>
       ) : (
-        <table style={{ width: "100%", borderCollapse: "collapse" }}>
-          <thead>
-            <tr style={{ textAlign: "left", color: "var(--text-dim)" }}>
-              <th style={{ padding: 8 }}>需求名</th><th>状态</th>
-              <th>时间</th><th>交付物</th>
-            </tr>
-          </thead>
-          <tbody>
+        <div className="panel">
+          <div className="run-list">
             {runs.map((r) => (
-              <tr key={r.name} style={{ borderTop: "1px solid var(--border)" }}>
-                <td style={{ padding: 8 }}>
-                  <Link
-                    to={`/run/${encodeURIComponent(r.name)}`}
-                    style={{ color: "var(--accent)", fontWeight: 600 }}
-                  >
-                    {r.title || r.name}
-                  </Link>
-                  {r.digest && (
-                    <div style={{ color: "var(--text-dim)", fontSize: 12, maxWidth: 420,
-                      whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {r.digest}
-                    </div>
-                  )}
-                </td>
-                <td><Badge status={r.status} /></td>
-                <td style={{ color: "var(--text-dim)" }}>{new Date(r.created_at).toLocaleString()}</td>
-                <td style={{ color: "var(--text-dim)" }}>{r.artifact_count} 个交付物</td>
-              </tr>
+              <Link key={r.name} to={`/run/${encodeURIComponent(r.name)}`} className="run-row">
+                <div style={{ minWidth: 0 }}>
+                  <div className="rname">{r.title || r.name}</div>
+                  {r.digest && <div className="rreq">{r.digest}</div>}
+                </div>
+                <div><Badge status={r.status} /></div>
+                <div className="rmeta">{fmtTime(r.created_at)}</div>
+                <div className="rmeta">{fmtDuration(r.duration_seconds)}</div>
+                <div className="rmeta">{r.artifact_count} 个交付物</div>
+                <div className="rarrow">›</div>
+              </Link>
             ))}
-          </tbody>
-        </table>
+          </div>
+          <div className="list-footer">
+            <span>ⓘ 同时只能有一个运行中的任务（单会话引擎）</span>
+            <span style={{ marginLeft: "auto" }}>历史记录来自 output/ 目录，无需额外配置</span>
+          </div>
+        </div>
       )}
-      <p style={{ color: "var(--text-dim)", fontSize: 12 }}>
-        单会话约束：同时只能有一个运行中任务。
-      </p>
     </div>
   );
 }

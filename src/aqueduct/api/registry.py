@@ -96,6 +96,32 @@ def _recover_run_identity(d: Path) -> tuple[str, str]:
     return title, digest
 
 
+_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+
+
+def _duration_from_task_log(d: Path) -> float | None:
+    """task log 首尾时间戳差 = 运行耗时；解析不到返回 None（前端显示 —）。"""
+    logs = sorted(d.glob("task.*.log"))
+    if not logs:
+        return None
+    first = last = None
+    try:
+        with logs[-1].open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = _TS_RE.match(line)
+                if not m:
+                    continue
+                ts = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+                if first is None:
+                    first = ts
+                last = ts
+    except Exception:
+        return None
+    if first is None or last is None or last < first:
+        return None
+    return (last - first).total_seconds()
+
+
 def scan_run_dirs() -> list[dict]:
     """扫描 output/ 下每个运行子目录，派生只读历史条目（新→旧）。
 
@@ -135,6 +161,7 @@ def scan_run_dirs() -> list[dict]:
                 ).isoformat(),
                 "artifact_count": len(artifacts),
                 "artifacts": artifacts,
+                "duration_seconds": _duration_from_task_log(d),
                 "current": False,
             }
         )

@@ -16,7 +16,11 @@ vi.mock("../hooks/useRunStream", () => ({
   }),
 }));
 vi.mock("../api/client", () => ({
-  api: { artifact: () => Promise.resolve("SELECT 1"), listRuns: () => Promise.resolve([]) },
+  api: {
+    artifact: () => Promise.resolve("SELECT 1"),
+    listRuns: () => Promise.resolve([]),
+    logs: () => Promise.resolve({ lines: ["2026-11-10 11:00:00 [INFO] phase1 start"] }),
+  },
 }));
 
 function renderAt(name: string) {

@@ -18,6 +18,7 @@ class RunSummary(BaseModel):
     created_at: str  # ISO 8601（UTC）
     artifact_count: int
     artifacts: list[str] = []  # 交付物文件名（详情页直接用，省一个端点）
+    duration_seconds: float | None = None  # task log 首尾时间戳差（未知=None）
     current: bool = False  # 是否内存中的当前运行
 
 

@@ -7,10 +7,28 @@ import MarkdownView from "../components/MarkdownView";
 import QACard from "../components/QACard";
 import Stepper from "../components/Stepper";
 import { useRunStream } from "../hooks/useRunStream";
+import { statusLabel } from "../lib/status";
 import type { RunSummary } from "../types";
 import LineageView from "./LineageView";
 
 type Tab = "artifacts" | "lineage" | "report";
+
+function fmtDuration(sec: number | null | undefined): string {
+  if (sec == null) return "—";
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return m === 0 ? `${s}s` : `${m}m${String(s).padStart(2, "0")}s`;
+}
+
+/** 管道状态文案（原型 panel-title 右侧）。 */
+function pipeStateText(status: string, sec: number | null | undefined): string {
+  if (status === "waiting_confirm") return "⏸ 已暂停 · 等待你的回答";
+  if (status === "running") return "▶ 运行中";
+  if (status === "failed") return "❌ 失败";
+  if (status === "halted") return "⏹ 已停止";
+  if (status === "completed" || status === "done") return `✅ 完成 · ${fmtDuration(sec)}`;
+  return "";
+}
 
 export default function RunDetail() {
   const { name = "" } = useParams();
@@ -41,6 +59,8 @@ export default function RunDetail() {
 
   const status = live?.status ?? history?.status ?? "idle";
   const artifacts = live?.result?.artifacts ?? history?.artifacts ?? [];
+  const duration = live?.duration_seconds ?? history?.duration_seconds ?? null;
+  const result = live?.result ?? null;
 
   const open = async (file: string) => {
     setSelected(file);
@@ -54,75 +74,80 @@ export default function RunDetail() {
 
   return (
     <div>
-      <p><Link to="/">← 返回列表</Link></p>
-      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-        <h2 style={{ margin: 0 }}>{history?.title || decoded}</h2>
+      <div className="crumb">
+        <Link to="/" className="back">← 返回列表</Link>
+        <h2>{history?.title || decoded}</h2>
         <Badge status={status} />
-        {live?.duration_seconds != null && (
-          <span style={{ color: "var(--text-dim)" }}>{live.duration_seconds.toFixed(1)}s</span>
-        )}
+        <span className="meta">
+          {history ? new Date(history.created_at).toLocaleString() : "刚刚"} 开始
+          {duration != null ? ` · 全程 ${fmtDuration(duration)}` : ""}
+        </span>
       </div>
 
       {live && (
-        <details style={{ margin: "12px 0" }}>
-          <summary>需求原文</summary>
-          <div className="card" style={{ marginTop: 8 }}>
+        <details className="req-src" open>
+          <summary>需求原文（点击展开查看，运行中不可修改）</summary>
+          <div className="req-src-body">
             <MarkdownView text={live.requirement} />
           </div>
         </details>
       )}
 
-      {live && !live.result && (
-        <div style={{ margin: "16px 0" }}>
-          <Stepper idx={live.idx} status={live.status} />
-          <LogBox name={decoded} live={live.status === "running"} />
+      {(live || history) && (
+        <div className="panel" style={{ marginBottom: 16 }}>
+          <div className="panel-title">
+            🛠 开发管道
+            <span className="right">{pipeStateText(status, duration)}</span>
+          </div>
+          <Stepper idx={live?.idx ?? (status === "completed" ? 7 : 0)} status={status} />
+          <LogBox name={decoded} live={live?.status === "running"} height={10} />
         </div>
       )}
 
       {live?.status === "waiting_confirm" && live.confirm && <QACard info={live.confirm} />}
 
-      {live?.result && (live.result.errors.length > 0 || live.result.halted) && (
-        <div className="banner err" style={{ marginTop: 16 }}>
-          {live.result.errors.map((e, i) => (
+      {result && (result.errors.length > 0 || result.halted) && (
+        <div className="banner err" style={{ marginBottom: 16 }}>
+          {result.errors.map((e, i) => (
             <div key={i}>{i + 1}. {e}</div>
           ))}
         </div>
       )}
 
-      {live?.result && live.result.degradations.length > 0 && (
-        <div className="banner warn" style={{ marginTop: 12 }}>
-          <b>存在降级（交付物完整性低于标准）</b>
-          {live.result.degradations.map((d, i) => (
+      {result && result.degradations.length > 0 && (
+        <div className="banner warn" style={{ marginBottom: 16 }}>
+          <b>⚠ {result.degradations.length} 项降级</b>
+          {result.degradations.map((d, i) => (
             <div key={i}>{d}</div>
           ))}
         </div>
       )}
 
       {artifacts.length > 0 && (
-        <div style={{ marginTop: 16 }}>
+        <div className="panel">
           <div className="tabs">
             <button className={`tab${tab === "artifacts" ? " active" : ""}`} onClick={() => setTab("artifacts")}>
-              交付物
+              📦 交付物 <span className="count">{artifacts.length}</span>
             </button>
             <button className={`tab${tab === "lineage" ? " active" : ""}`} onClick={() => setTab("lineage")}>
-              血缘图
+              🔗 血缘图
             </button>
             <button className={`tab${tab === "report" ? " active" : ""}`} onClick={() => setTab("report")}>
-              运行报告
+              📊 运行报告
             </button>
           </div>
           {tab === "artifacts" && (
-            <div style={{ display: "flex", gap: 16, marginTop: 12 }}>
-              <ul style={{ minWidth: 260, paddingLeft: 16 }}>
+            <div style={{ display: "flex", gap: 16, padding: 16 }}>
+              <ul style={{ minWidth: 280, paddingLeft: 16, margin: 0 }}>
                 {artifacts.map((f) => (
-                  <li key={f}>
+                  <li key={f} style={{ padding: "4px 0" }}>
                     <a
                       href="#file"
                       onClick={(e) => {
                         e.preventDefault();
                         void open(f);
                       }}
-                      style={{ color: selected === f ? "var(--accent)" : undefined }}
+                      style={{ color: selected === f ? "var(--accent)" : undefined, fontWeight: selected === f ? 600 : 400 }}
                     >
                       {f}
                     </a>
@@ -133,38 +158,28 @@ export default function RunDetail() {
             </div>
           )}
           {tab === "lineage" && <LineageView name={decoded} />}
-          {tab === "report" && live?.result && (
-            <div className="card" style={{ marginTop: 12, lineHeight: 1.9 }}>
-              {live.result.degradations.length > 0 && (
-                <div className="banner warn" style={{ marginBottom: 12 }}>
-                  <b>⚠ {live.result.degradations.length} 项降级提示</b>
-                  {live.result.degradations.map((d, i) => (
-                    <div key={i}>{d}</div>
-                  ))}
-                </div>
+          {tab === "report" && (
+            <div style={{ padding: 16, lineHeight: 1.9 }}>
+              {result ? (
+                <>
+                  <h4 style={{ margin: "0 0 4px" }}>管道耗时</h4>
+                  <div>全程 <span className="metric">{fmtDuration(duration)}</span></div>
+                  <h4 style={{ margin: "12px 0 4px" }}>校验摘要</h4>
+                  <div>
+                    交付物 <span className="metric">{result.artifacts.length}</span> 个 · 错误{" "}
+                    <span className="metric">{result.errors.length}</span> 条 · 结果{" "}
+                    <span className="metric">
+                      {result.success && !result.halted ? "成功" : "终止"}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <span style={{ color: "var(--text-dim)" }}>
+                  历史运行：完整报告见「交付物」中的「Phase6-交付总报告.md」。
+                  {` 当前状态：${statusLabel(status)}`}
+                  {duration != null ? ` · 全程 ${fmtDuration(duration)}` : ""}
+                </span>
               )}
-              <h4 style={{ margin: "8px 0 4px" }}>管道耗时</h4>
-              <div>
-                全程{" "}
-                <span style={{ color: "var(--accent)", fontFamily: "monospace" }}>
-                  {live.duration_seconds != null ? `${live.duration_seconds.toFixed(1)}s` : "—"}
-                </span>
-              </div>
-              <h4 style={{ margin: "12px 0 4px" }}>校验摘要</h4>
-              <div>
-                交付物 <span style={{ color: "var(--accent)", fontFamily: "monospace" }}>{live.result.artifacts.length}</span>{" "}
-                个 · 错误{" "}
-                <span style={{ color: "var(--accent)", fontFamily: "monospace" }}>{live.result.errors.length}</span>{" "}
-                条 · 结果{" "}
-                <span style={{ color: "var(--accent)", fontFamily: "monospace" }}>
-                  {live.result.success && !live.result.halted ? "成功" : "终止"}
-                </span>
-              </div>
-            </div>
-          )}
-          {tab === "report" && !live?.result && (
-            <div className="card" style={{ marginTop: 12, color: "var(--text-dim)" }}>
-              运行报告在管道完成后生成；历史运行暂不支持报告 Tab（只读产物预览见「交付物」）。
             </div>
           )}
         </div>
