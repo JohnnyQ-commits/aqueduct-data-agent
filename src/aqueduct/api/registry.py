@@ -40,6 +40,62 @@ def derive_run_name(requirement_text: str) -> str:
     return name[:64]
 
 
+def _recover_run_identity(d: Path) -> tuple[str, str]:
+    """从产物恢复（业务标题, 需求摘要）——列表行展示用。
+
+    标题优先级：checkpoint 需求原文首 H1 → Phase1 摘要的「# 需求理解摘要：X」
+    前缀剥离 → 目录名。摘要取需求正文首段非标题非表格行（约 60 字）。
+    目录名是 slug（ui-test-run12），点名需求的业务身份不在这里。
+    """
+    requirement = ""
+    cp = d / _CHECKPOINT
+    if cp.exists():
+        try:
+            import json
+
+            requirement = (
+                json.loads(cp.read_text(encoding="utf-8"))
+                .get("state_snapshot", {})
+                .get("requirement", "")
+            )
+        except Exception:
+            requirement = ""
+    if not requirement:
+        phase1 = d / "Phase1-需求理解摘要.md"
+        if phase1.exists():
+            try:
+                first = ""
+                for line in phase1.read_text(encoding="utf-8").split("\n"):
+                    if line.strip().startswith("# "):
+                        first = line.strip()[2:].strip()
+                        break
+                if first.startswith("需求理解摘要："):
+                    first = first[len("需求理解摘要：") :]
+                title = first or d.name
+                return title, ""
+            except Exception:
+                return d.name, ""
+    if not requirement:
+        return d.name, ""
+
+    from ..engine.nodes.requirement import _extract_requirement_title
+
+    title = _extract_requirement_title(requirement, d.name)
+    # 需求文档习惯写「# 需求：X」——列表展示剥掉口径前缀留纯业务名
+    for prefix in ("需求：", "需求:"):
+        if title.startswith(prefix):
+            title = title[len(prefix) :].strip()
+            break
+    digest = ""
+    for line in requirement.split("\n"):
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("|") or s.startswith("-"):
+            continue
+        digest = s[:60]
+        break
+    return title, digest
+
+
 def scan_run_dirs() -> list[dict]:
     """扫描 output/ 下每个运行子目录，派生只读历史条目（新→旧）。
 
@@ -67,9 +123,12 @@ def scan_run_dirs() -> list[dict]:
         # 判定，产物引用也是坏链，不进列表
         if not any(f.name.startswith(_LOG_PREFIX) for f in d.iterdir() if f.is_file()):
             continue
+        title, digest = _recover_run_identity(d)
         runs.append(
             {
                 "name": d.name,
+                "title": title,
+                "digest": digest,
                 "status": "completed" if (d / REPORT_MARKER).exists() else "failed",
                 "created_at": datetime.fromtimestamp(
                     d.stat().st_mtime, tz=timezone.utc

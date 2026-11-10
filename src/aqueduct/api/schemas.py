@@ -12,6 +12,8 @@ class RunSummary(BaseModel):
     """运行列表条目：历史条目扫盘派生，运行中条目来自内存 session。"""
 
     name: str
+    title: str = ""  # 业务标题（恢复自需求首 H1；空=回退 name）
+    digest: str = ""  # 需求摘要首行（列表卡片第二行；空=不展示）
     status: str  # waiting_confirm | running | completed | failed | halted
     created_at: str  # ISO 8601（UTC）
     artifact_count: int

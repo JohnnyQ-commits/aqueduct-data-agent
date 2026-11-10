@@ -106,3 +106,41 @@ def test_scan_excludes_checkpoint_and_skips_root_state_dirs(fresh_registry, tmp_
     assert ".pipeline_manifest.json" not in runs["run_ok"]["artifacts"]
     assert "output" not in runs, "无 task log 的产物残片不进列表"
     assert "ui_repro" not in runs, "空工作目录不进列表"
+
+
+def test_scan_recovers_business_title_and_digest(fresh_registry, tmp_path):
+    """列表展示业务标题 + 需求摘要（恢复自 Phase1 首标题/checkpoint），不是目录名。
+
+    用户实测实录（2026-11-10）：原型列表行是「电商每日统计 + # 电商每日统计
+    需求 — 统计每日订单核心指标…」两行卡片；实现只给目录 slug（ui-test-run12）
+    单行——点名需求的业务身份丢了。
+    """
+    _make_run(tmp_path, "ui-test-run12", with_report=True)
+    d = tmp_path / "ui-test-run12"
+    (d / "task.2026-10-28.log").write_text("log", encoding="utf-8")
+    (d / "Phase1-需求理解摘要.md").write_text(
+        "# 需求理解摘要：网点每日收派件汇总\n\n| 维度 | 说明 |\n"
+        "|------|------|\n| 目标表 | dws_dept_waybill_daily_di |\n",
+        encoding="utf-8",
+    )
+    import json as _json
+
+    (d / ".pipeline_manifest.json").write_text(
+        _json.dumps(
+            {
+                "state_snapshot": {
+                    "requirement": (
+                        "# 需求：网点每日收派件汇总\n\n"
+                        "网点运营侧需要每日观察各网点的收派件作业量，用于人力排班。\n"
+                    )
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    runs = {r["name"]: r for r in reg.scan_run_dirs()}
+    item = runs["ui-test-run12"]
+    assert item["title"] == "网点每日收派件汇总"
+    assert item["digest"].startswith("网点运营侧需要每日观察")
