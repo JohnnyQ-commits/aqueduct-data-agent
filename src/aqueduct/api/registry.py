@@ -137,6 +137,37 @@ def _duration_from_task_log(d: Path) -> float | None:
     return (last - first).total_seconds()
 
 
+_PHASE_RE = re.compile(r"phase=([\d.]+)")
+
+
+def _phase_durations_from_task_log(d: Path) -> dict[str, float]:
+    """各阶段耗时（步骤条每格下方时长）：phase=N 行首尾时间戳差。"""
+    logs = sorted(d.glob("task.*.log"))
+    if not logs:
+        return {}
+    spans: dict[str, list[datetime]] = {}
+    try:
+        with logs[-1].open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = _TS_RE.match(line)
+                if not m:
+                    continue
+                pm = _PHASE_RE.search(line)
+                if not pm:
+                    continue
+                ts = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+                span = spans.setdefault(pm.group(1), [ts, ts])
+                span[0] = min(span[0], ts)
+                span[1] = max(span[1], ts)
+    except Exception:
+        return {}
+    return {
+        k: (v[1] - v[0]).total_seconds()
+        for k, v in spans.items()
+        if (v[1] - v[0]).total_seconds() > 0
+    }
+
+
 def scan_run_dirs() -> list[dict]:
     """扫描 output/ 下每个运行子目录，派生只读历史条目（新→旧）。
 
@@ -177,6 +208,7 @@ def scan_run_dirs() -> list[dict]:
                 "artifact_count": len(artifacts),
                 "artifacts": artifacts,
                 "duration_seconds": _duration_from_task_log(d),
+                "phase_durations": _phase_durations_from_task_log(d),
                 "current": False,
             }
         )

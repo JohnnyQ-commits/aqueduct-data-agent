@@ -19,6 +19,7 @@ class RunSummary(BaseModel):
     artifact_count: int
     artifacts: list[str] = []  # 交付物文件名（详情页直接用，省一个端点）
     duration_seconds: float | None = None  # task log 首尾时间戳差（未知=None）
+    phase_durations: dict[str, float] = {}  # 各阶段耗时（phase=N 首尾差）
     current: bool = False  # 是否内存中的当前运行
 
 

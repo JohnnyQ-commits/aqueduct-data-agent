@@ -29,6 +29,16 @@ function phaseIdxFromArtifacts(arts: string[], status: string): number {
   return 1;
 }
 
+/** 日志 phase=N → 步骤条格子序号（4.5 审查 → 5，5 DQC → 6，6 报告 → 7）。 */
+function toStepperDurations(pd: Record<string, number> | undefined): Record<number, number> {
+  const map: Record<string, number> = { "1": 1, "2": 2, "3": 3, "4": 4, "4.5": 5, "5": 6, "6": 7 };
+  const out: Record<number, number> = {};
+  for (const [k, v] of Object.entries(pd ?? {})) {
+    if (map[k] != null) out[map[k]] = v;
+  }
+  return out;
+}
+
 /** 管道状态文案（原型 panel-title 右侧）。 */
 function pipeStateText(status: string, sec: number | null | undefined): string {
   if (status === "waiting_confirm") return "⏸ 已暂停 · 等待你的回答";
@@ -108,7 +118,11 @@ export default function RunDetail() {
             🛠 开发管道
             <span className="right">{pipeStateText(status, duration)}</span>
           </div>
-          <Stepper idx={live?.idx ?? phaseIdxFromArtifacts(artifacts, status)} status={status} />
+          <Stepper
+            idx={live?.idx ?? phaseIdxFromArtifacts(artifacts, status)}
+            status={status}
+            durations={toStepperDurations(history?.phase_durations)}
+          />
           <LogBox name={decoded} live={live?.status === "running"} height={10} />
         </div>
       )}

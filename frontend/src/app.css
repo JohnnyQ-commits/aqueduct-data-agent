@@ -129,3 +129,4 @@ details.req-src summary:hover { color: var(--text); }
   font-size: 11px; padding: 1px 7px; margin-left: 6px; }
 
 .metric { color: var(--accent); font-family: "Cascadia Code", Consolas, monospace; }
+.stage-dur { font-size: 10px; color: var(--text-dim); opacity: .75; }

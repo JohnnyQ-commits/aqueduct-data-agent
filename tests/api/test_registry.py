@@ -180,3 +180,24 @@ def test_title_fallback_to_phase2_design_heading(fresh_registry, tmp_path):
     )
     item = {r["name"]: r for r in reg.scan_run_dirs()}["old_run"]
     assert item["title"] == "网点每日收派件汇总"
+
+
+def test_scan_derives_phase_durations(fresh_registry, tmp_path):
+    """步骤条各阶段耗时——从 task log 的 phase=N 行首尾时间戳推导。
+
+    原型步骤条每个阶段下方显示耗时（38s / 1m12s…），实现此前只有总耗时。
+    """
+    _make_run(tmp_path, "run_p", with_report=True)
+    (tmp_path / "run_p" / "task.2026-10-28.log").write_text(
+        "2026-10-28 09:15:00 [INFO] x: [task=r, phase=1] 需求理解开始\n"
+        "2026-10-28 09:15:38 [INFO] x: [task=r, phase=1] 需求理解完成\n"
+        "2026-10-28 09:15:38 [INFO] x: [task=r, phase=2] 方案设计开始\n"
+        "2026-10-28 09:16:50 [INFO] x: [task=r, phase=2] 方案设计完成\n"
+        "2026-10-28 09:16:50 [INFO] x: [task=r, phase=4] SQL 开发开始\n"
+        "2026-10-28 09:20:33 [INFO] x: [task=r, phase=4] SQL 开发完成\n",
+        encoding="utf-8",
+    )
+    item = {r["name"]: r for r in reg.scan_run_dirs()}["run_p"]
+    assert item["phase_durations"]["1"] == 38.0
+    assert item["phase_durations"]["2"] == 72.0
+    assert item["phase_durations"]["4"] == 223.0

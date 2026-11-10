@@ -16,6 +16,7 @@ export interface RunSummary {
   artifact_count: number;
   artifacts: string[];
   duration_seconds?: number | null;
+  phase_durations?: Record<string, number>;
   current: boolean;
 }
 
