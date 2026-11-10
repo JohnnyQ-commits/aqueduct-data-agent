@@ -194,3 +194,29 @@ def test_lineage_404_without_sql(client, fresh_registry, tmp_path):
     (tmp_path / "run2").mkdir()
     resp = client.get("/api/runs/run2/lineage")
     assert resp.status_code == 404
+
+
+def test_logs_tail_returns_last_lines(client, fresh_registry, tmp_path):
+    """/api/runs/{name}/logs：tail 模式读取 task log，前端实时日志面板数据源。
+
+    converge-20261110 会话实录：原型有彩色日志面板，实施计划 Task 13
+    草案将其砍掉——按原型补回。tail=N 默认 200 行，日志缺失 404。
+    """
+    fresh_registry  # fixture：隔离 output 目录（tmp_path 注入）
+    run_dir = tmp_path / "需求X"
+    run_dir.mkdir()
+    log = run_dir / "task.2026-11-10.log"
+    log.write_text(
+        "\n".join(f"2026-11-10 11:00:{i:02d} [INFO] line{i}" for i in range(300)),
+        encoding="utf-8",
+    )
+
+    client = TestClient(create_app())
+    resp = client.get("/api/runs/需求X/logs", params={"tail": 50})
+    assert resp.status_code == 200
+    lines = resp.json()["lines"]
+    assert len(lines) == 50
+    assert lines[-1].endswith("line299")
+
+    resp404 = client.get("/api/runs/不存在的运行/logs")
+    assert resp404.status_code == 404

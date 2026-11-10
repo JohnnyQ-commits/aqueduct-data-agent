@@ -47,6 +47,12 @@ class CurrentRun(BaseModel):
     result: RunResult | None = None
 
 
+class LogTail(BaseModel):
+    """task log 尾部行（实时日志面板数据源，按行读取防大文件全量载入）。"""
+
+    lines: list[str] = []
+
+
 class RunRequest(BaseModel):
     requirement: str = Field(min_length=1, description="需求文档全文（markdown）")
     name: str | None = Field(default=None, description="运行名，缺省从需求首标题派生")

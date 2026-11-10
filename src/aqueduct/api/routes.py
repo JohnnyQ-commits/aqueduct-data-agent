@@ -27,6 +27,7 @@ from .schemas import (
     CurrentRun,
     LineageField,
     LineagePayload,
+    LogTail,
     RunAccepted,
     RunRequest,
     RunResult,
@@ -202,6 +203,21 @@ def read_artifact(name: str, file_path: str) -> FileResponse:
     if not target.is_relative_to(run_dir) or not target.is_file():
         raise HTTPException(404, "artifact not found")
     return FileResponse(target)
+
+
+@router.get("/runs/{name}/logs", response_model=LogTail)
+def read_logs(name: str, tail: int = 200) -> LogTail:
+    """task log 尾部 N 行（前端实时日志面板；运行中轮询此端点追加渲染）。"""
+    from collections import deque
+
+    run_dir = _safe_run_dir(name)
+    logs = sorted(run_dir.glob("task.*.log"))
+    if not logs:
+        raise HTTPException(404, "该运行无 task log")
+    tail = max(1, min(tail, 1000))  # 上限防一次性拖全量日志
+    with logs[-1].open(encoding="utf-8", errors="replace") as f:
+        lines = list(deque(f, maxlen=tail))
+    return LogTail(lines=[ln.rstrip("\n") for ln in lines])
 
 
 @router.get("/runs/{name}/lineage", response_model=LineagePayload)
