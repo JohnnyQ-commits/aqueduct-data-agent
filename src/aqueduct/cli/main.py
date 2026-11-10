@@ -234,10 +234,11 @@ def _ui_mode(args: argparse.Namespace) -> int:
     import threading
     import webbrowser
 
-    url = "http://127.0.0.1:8000"
+    port = getattr(args, "port", None) or 8000
+    url = f"http://127.0.0.1:{port}"
     threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     print(f"[INFO] Aqueduct Web UI: {url} (Ctrl+C 停止)")
-    uvicorn.run(create_app(), host="127.0.0.1", port=8000, log_level="warning")
+    uvicorn.run(create_app(), host="127.0.0.1", port=port, log_level="warning")
     return 0
 
 
@@ -601,9 +602,16 @@ def create_parser() -> argparse.ArgumentParser:
     validate_parser.add_argument("--strict", "-s", action="store_true", help="Enable strict mode")
 
     # ui 命令 — 新前端（FastAPI 托管 frontend/dist，未构建回退 Gradio）
-    subparsers.add_parser(
+    ui_parser = subparsers.add_parser(
         "ui",
         help="Launch web UI (React frontend; falls back to Gradio if not built)",
+    )
+    ui_parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Port to serve the web UI on (default: 8000; "
+        "override when 8000 is occupied, e.g. by CLodop print service)",
     )
 
     # status 命令

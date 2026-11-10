@@ -164,3 +164,45 @@ class TestUICommand:
         assert called.get("uvicorn") is True
         assert called.get("host") == "127.0.0.1"
         assert called.get("port") == 8000
+
+    def test_ui_port_override_skips_occupied_8000(self, monkeypatch, tmp_path):
+        """--port 显式指定生效（CLodop 等服务常驻 8000 的 Windows 常态）。
+
+        converge-20261110 会话实录：8000 被 CLodopPrint64.exe 占用，
+        aqueduct ui 起不来，只能手写启动脚本换 8010——端口必须是参数。
+        """
+        import importlib
+        import types
+
+        cli_main = importlib.import_module("src.aqueduct.cli.main")
+
+        from src.aqueduct.config.settings import get_settings
+
+        dist_dir = tmp_path / "frontend" / "dist"
+        dist_dir.mkdir(parents=True)
+        (dist_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+
+        monkeypatch.setattr(get_settings(), "project_root", tmp_path)
+
+        called = {}
+
+        def fake_run(app, host, port, **kwargs):
+            called["port"] = port
+
+        monkeypatch.setattr("uvicorn.run", fake_run)
+
+        class FakeTimer:
+            def __init__(self, interval, fn):
+                self._fn = fn
+
+            def start(self):
+                self._fn()  # 立即触发（webbrowser.open 已被替换）
+
+        monkeypatch.setattr("threading.Timer", FakeTimer)
+        monkeypatch.setattr("webbrowser.open", lambda url: called.update(opened=url))
+
+        args = types.SimpleNamespace(command="ui", verbose=False, port=8010)
+        code = cli_main._ui_mode(args)
+        assert code == 0
+        assert called.get("port") == 8010
+        assert called.get("opened") == "http://127.0.0.1:8010"

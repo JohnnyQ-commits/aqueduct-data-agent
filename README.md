@@ -123,10 +123,13 @@ cd frontend && npm install && npm run build && cd ..
 
 # Serve at http://127.0.0.1:8000
 aqueduct ui
+
+# Port 8000 occupied (e.g. by CLodop on Windows)? Pick another port
+aqueduct ui --port 8010
 ```
 
 - If `frontend/dist` has not been built, `aqueduct ui` automatically falls back to the minimal Gradio demo (`pip install "aqueduct[ui]"`).
-- Frontend development: run `npm run dev` in `frontend/` — the Vite dev server proxies `/api` to `127.0.0.1:8000`, so you can hot-reload the UI against a running `aqueduct ui`.
+- Frontend development: run `npm run dev` in `frontend/` — the Vite dev server proxies `/api` to `127.0.0.1:8000`, so you can hot-reload the UI against a running `aqueduct ui` (set a different proxy target in `frontend/vite.config.ts` if you serve on another port).
 
 ### Python API
 
