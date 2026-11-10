@@ -456,9 +456,13 @@ def _try_fix_ddl(
 
     # 零改动防护（converge-20261104 跑飞实录）：模型原样吐回 DDL 时若照单
     # 接受，审查会再次报同样的 DDL 缺陷 → 无界循环。逐字节相同 = 没修。
+    # 第二十四刀（after-p4 实录）：零改动 ≠ 管道错误——审查锚词误触发
+    # （SQL 侧缺陷消息带「PARTITIONED BY」等建表词）时 DDL 本无毛病，
+    # 模型原样吐回是正确行为；记入 errors 会污染记分卡（refund_iterative
+    # 唯一 FAIL 就是这条遥测）。降为日志警告 + 通道计数，回退 ETL 路径照旧。
     if new_ddl.strip() == old_ddl.strip():
-        logger.warning("[task=%s] DDL 定向修复零改动（与原 DDL 相同），视为失败", req_name)
-        state.setdefault("errors", []).append("DDL 定向修复零改动（与原 DDL 相同）")
+        logger.warning("[task=%s] DDL 定向修复零改动（与原 DDL 相同），回退 ETL 修复路径", req_name)
+        state["_ddl_fix_zero_change"] = state.get("_ddl_fix_zero_change", 0) + 1
         return False
 
     # 表结构交付物不得混入 DML（converge-20261106 实录：修复输出把

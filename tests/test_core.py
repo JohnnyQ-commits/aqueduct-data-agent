@@ -1680,10 +1680,14 @@ class TestDdlFixChannel:
     @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
     @patch("src.aqueduct.engine.nodes.helpers.call_llm")
     def test_ddl_fix_zero_change_rejected(self, mock_llm, mock_extract, _mock_valid, _mock_save):
-        """原样吐回 DDL（零改动）→ 视为失败，回退 ETL 路径（防无界循环）。
+        """原样吐回 DDL（零改动）→ 不更新 DDL，静默回退 ETL 路径（防无界循环）。
 
         converge-20261104 跑飞实录：模型返回与旧 DDL 逐字节相同的 727 字符，
         被照单接受 → 审查再次报同一缺陷 → 审查→DDL 修复无界循环 1.5h。
+        第二十四刀（after-p4 实录）：零改动 ≠ 管道错误——审查锚词误触发
+        （SQL 侧缺陷消息带「PARTITIONED BY」）时 DDL 本无毛病，模型原样
+        吐回是正确行为；记入 errors 会污染记分卡（refund_iterative 唯一
+        FAIL 就是这条遥测）。降为日志警告 + 通道计数，回退照旧。
         """
         mock_extract.return_value = TestDdlFixChannel._DDL_BAD
         calls: list[tuple[str, str]] = []
@@ -1695,7 +1699,8 @@ class TestDdlFixChannel:
             result = _run_fix_loop(state)
 
         assert result["ddl_content"] == self._DDL_BAD, "零改动不更新 DDL"
-        assert any("零改动" in e for e in result["errors"])
+        assert not any("零改动" in e for e in result["errors"]), "零改动是正常回退信号，不进 errors"
+        assert result.get("_ddl_fix_zero_change") == 1, "通道遥测计数"
         assert any(c[0] == "sql_fix" for c in calls), "回退 ETL 修复路径"
 
     @patch(
