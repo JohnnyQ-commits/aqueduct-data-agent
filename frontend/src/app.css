@@ -130,3 +130,19 @@ details.req-src summary:hover { color: var(--text); }
 
 .metric { color: var(--accent); font-family: "Cascadia Code", Consolas, monospace; }
 .stage-dur { font-size: 10px; color: var(--text-dim); opacity: .75; }
+
+/* 血缘图表级节点（原型 .lineage-node 形态） */
+.lineage-node { background: var(--panel-2); border: 1.5px solid var(--accent); border-radius: 8px;
+  padding: 10px 14px; min-width: 170px; box-shadow: 0 4px 12px rgba(0,0,0,.35); }
+.lineage-node.source { border-color: var(--text-dim); }
+.lineage-node.target { border-color: var(--ok); }
+.lineage-node .tbl { font-family: "Cascadia Code", Consolas, monospace; font-weight: 700;
+  font-size: 12px; color: var(--accent); }
+.lineage-node.source .tbl { color: var(--text); }
+.lineage-node.target .tbl { color: var(--ok); }
+.lineage-node .fields { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border);
+  font-family: "Cascadia Code", Consolas, monospace; font-size: 10px; color: var(--text-dim);
+  line-height: 1.7; max-width: 240px; }
+.lvl-btn { background: var(--panel-2); border: 1px solid var(--border); color: var(--text-dim);
+  border-radius: 6px; font-size: 11px; padding: 4px 10px; cursor: pointer; }
+.lvl-btn.active { color: var(--accent); border-color: var(--accent); }

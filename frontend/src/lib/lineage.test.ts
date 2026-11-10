@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lineageToFlow } from "./lineage";
+import { lineageToFlow, lineageToTableFlow } from "./lineage";
 
 const NODE_H = 40;
 
@@ -73,5 +73,31 @@ describe("lineageToFlow", () => {
       .map((n) => n.position.y);
     expect(ys).toHaveLength(2);
     expect(new Set(ys).size).toBe(2);
+  });
+});
+
+describe("lineageToTableFlow（表级视图）", () => {
+  const payload = {
+    target_table: "dws_order_daily",
+    source_tables: ["ods_order_info", "ods_payment_flow"],
+    field_lineage: [
+      { target_field: "order_cnt", sources: [{ table: "ods_order_info", field: "order_id" }] },
+      { target_field: "gmv", sources: [{ table: "ods_payment_flow", field: "pay_amount" }] },
+    ],
+  };
+
+  it("每张表一个节点，字段收进节点数据", () => {
+    const { nodes } = lineageToTableFlow(payload);
+    expect(nodes.length).toBe(3); // 2 来源 + 1 目标
+    const target = nodes.find((n) => n.id === "t:dws_order_daily")!;
+    expect(target.data.fields).toEqual(["order_cnt", "gmv"]);
+    const src = nodes.find((n) => n.id === "t:ods_order_info")!;
+    expect(src.data.fields).toEqual(["order_id"]);
+  });
+
+  it("来源表各连一条边到目标表", () => {
+    const { edges } = lineageToTableFlow(payload);
+    expect(edges.length).toBe(2);
+    expect(edges.every((e) => e.target === "t:dws_order_daily")).toBe(true);
   });
 });

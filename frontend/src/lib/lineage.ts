@@ -55,3 +55,48 @@ export function lineageToFlow(p: LineagePayload): { nodes: Node[]; edges: Edge[]
 
   return { nodes, edges };
 }
+
+/** 表级布局（原型默认视图）：来源表在左、目标表在右，字段列在节点内部。 */
+export function lineageToTableFlow(p: LineagePayload): { nodes: Node[]; edges: Edge[] } {
+  const nodes: Node[] = [];
+  const edges: Edge[] = [];
+  const targetId = `t:${p.target_table}`;
+  const sourceFields = new Map<string, string[]>();
+  p.field_lineage.forEach((f) => {
+    f.sources.forEach((s) => {
+      const list = sourceFields.get(s.table) ?? [];
+      if (!list.includes(s.field)) list.push(s.field);
+      sourceFields.set(s.table, list);
+    });
+  });
+
+  nodes.push({
+    id: targetId,
+    type: "lineage",
+    data: {
+      kind: "target",
+      name: p.target_table,
+      fields: p.field_lineage.map((f) => f.target_field),
+    },
+    position: { x: 460, y: 0 },
+  });
+
+  p.source_tables.forEach((src, i) => {
+    const id = `t:${src}`;
+    nodes.push({
+      id,
+      type: "lineage",
+      data: { kind: "source", name: src, fields: sourceFields.get(src) ?? [] },
+      position: { x: 0, y: i * 170 },
+    });
+    edges.push({
+      id: `${id}->${targetId}`,
+      source: id,
+      target: targetId,
+      animated: true,
+      style: { stroke: "var(--text-dim)" },
+    });
+  });
+
+  return { nodes, edges };
+}
