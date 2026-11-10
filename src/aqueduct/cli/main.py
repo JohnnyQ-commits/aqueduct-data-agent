@@ -211,6 +211,29 @@ def _dev_ui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pick_free_port(preferred: int, max_probe: int = 20) -> int:
+    """端口被占时从 preferred 起顺延探测空闲端口（最多试 max_probe 个）。
+
+    converge-20261110 会话实录：Windows 常驻服务（CLodop 打印）占 8000，
+    aqueduct ui 直接起不来。显式 --port 优先于探测；探测失败回落 preferred
+    （让 uvicorn 自己报错，不静默换到任意远端口）。
+    """
+    import socket
+
+    for offset in range(max_probe):
+        candidate = preferred + offset
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                # Windows 默认允许第二个 socket bind 同一端口（不设此选项时
+                # bind 探测假阴性，被占端口被误判空闲）——必须显式独占
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                sock.bind(("127.0.0.1", candidate))
+            except OSError:
+                continue
+        return candidate
+    return preferred
+
+
 def _ui_mode(args: argparse.Namespace) -> int:
     """aqueduct ui：新前端（FastAPI 托管 frontend/dist）；未构建时回退 Gradio。"""
     import types
@@ -234,7 +257,10 @@ def _ui_mode(args: argparse.Namespace) -> int:
     import threading
     import webbrowser
 
-    port = getattr(args, "port", None) or 8000
+    requested = getattr(args, "port", None) or 8000
+    port = _pick_free_port(requested)
+    if port != requested:
+        print(f"[WARN] 端口 {requested} 被占用，自动改用 {port}")
     url = f"http://127.0.0.1:{port}"
     threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     print(f"[INFO] Aqueduct Web UI: {url} (Ctrl+C 停止)")

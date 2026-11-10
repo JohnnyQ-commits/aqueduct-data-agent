@@ -136,6 +136,9 @@ class TestUICommand:
         (dist_dir / "index.html").write_text("<html></html>", encoding="utf-8")
 
         monkeypatch.setattr(get_settings(), "project_root", tmp_path)
+        # 本测只关心 --port 管道：探测 patch 成恒等（本机 8000 被 CLodop 占用，
+        # 真探测会顺延干扰断言）
+        monkeypatch.setattr(cli_main, "_pick_free_port", lambda p, max_probe=20: p)
 
         called = {}
 
@@ -183,6 +186,7 @@ class TestUICommand:
         (dist_dir / "index.html").write_text("<html></html>", encoding="utf-8")
 
         monkeypatch.setattr(get_settings(), "project_root", tmp_path)
+        monkeypatch.setattr(cli_main, "_pick_free_port", lambda p, max_probe=20: p)
 
         called = {}
 
@@ -206,3 +210,51 @@ class TestUICommand:
         assert code == 0
         assert called.get("port") == 8010
         assert called.get("opened") == "http://127.0.0.1:8010"
+
+    def test_ui_auto_picks_free_port_when_default_occupied(self, monkeypatch, tmp_path):
+        """默认端口被占 → 自动顺延探测空闲端口（无需人肉指定 --port）。"""
+        import importlib
+        import socket
+        import types
+
+        cli_main = importlib.import_module("src.aqueduct.cli.main")
+
+        from src.aqueduct.config.settings import get_settings
+
+        dist_dir = tmp_path / "frontend" / "dist"
+        dist_dir.mkdir(parents=True)
+        (dist_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+
+        monkeypatch.setattr(get_settings(), "project_root", tmp_path)
+
+        # 找一个必然空闲的临时端口占住（本机 8000 可能已被 CLodop 占用，
+        # 不能假设默认端口状态）。SO_EXCLUSIVEADDRUSE 确保占位对探测可见。
+        holder = socket.socket()
+        holder.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        holder.bind(("127.0.0.1", 0))
+        occupied = holder.getsockname()[1]
+        holder.listen(1)
+        try:
+            called = {}
+
+            def fake_run(app, host, port, **kwargs):
+                called["port"] = port
+
+            monkeypatch.setattr("uvicorn.run", fake_run)
+
+            class FakeTimer:
+                def __init__(self, interval, fn):
+                    pass
+
+                def start(self):
+                    pass
+
+            monkeypatch.setattr("threading.Timer", FakeTimer)
+            monkeypatch.setattr("webbrowser.open", lambda url: None)
+
+            args = types.SimpleNamespace(command="ui", verbose=False, port=occupied)
+            code = cli_main._ui_mode(args)
+            assert code == 0
+            assert called.get("port") == occupied + 1, "被占端口自动顺延 +1"
+        finally:
+            holder.close()
