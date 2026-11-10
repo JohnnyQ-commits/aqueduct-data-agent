@@ -20,6 +20,15 @@ function fmtDuration(sec: number | null | undefined): string {
   return m === 0 ? `${s}s` : `${m}m${String(s).padStart(2, "0")}s`;
 }
 
+/** 历史运行：按已落盘 Phase 产物推断当前阶段（失败运行也要有进度形态）。 */
+function phaseIdxFromArtifacts(arts: string[], status: string): number {
+  if (status === "completed" || status === "done") return 7;
+  for (let n = 6; n >= 1; n--) {
+    if (arts.some((f) => f.startsWith(`Phase${n}-`))) return Math.min(n + 1, 7);
+  }
+  return 1;
+}
+
 /** 管道状态文案（原型 panel-title 右侧）。 */
 function pipeStateText(status: string, sec: number | null | undefined): string {
   if (status === "waiting_confirm") return "⏸ 已暂停 · 等待你的回答";
@@ -99,7 +108,7 @@ export default function RunDetail() {
             🛠 开发管道
             <span className="right">{pipeStateText(status, duration)}</span>
           </div>
-          <Stepper idx={live?.idx ?? (status === "completed" ? 7 : 0)} status={status} />
+          <Stepper idx={live?.idx ?? phaseIdxFromArtifacts(artifacts, status)} status={status} />
           <LogBox name={decoded} live={live?.status === "running"} height={10} />
         </div>
       )}
