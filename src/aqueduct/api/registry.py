@@ -19,6 +19,7 @@ from ..ui.session import UiSession
 # 历史状态判据（扫盘派生）：交付总报告在场 = 完成，否则视为中断/失败
 REPORT_MARKER = "Phase6-交付总报告.md"
 _LOG_PREFIX = "task."
+_CHECKPOINT = ".pipeline_manifest.json"
 
 
 def get_output_dir() -> Path:
@@ -40,7 +41,13 @@ def derive_run_name(requirement_text: str) -> str:
 
 
 def scan_run_dirs() -> list[dict]:
-    """扫描 output/ 下每个运行子目录，派生只读历史条目（新→旧）。"""
+    """扫描 output/ 下每个运行子目录，派生只读历史条目（新→旧）。
+
+    非「运行目录」的游离工作目录（cache、无任何 Phase 产物/检查点的
+    子目录）不进列表——converge-20261110 会话实录：根 output/ 下的
+    「output」「requirement」目录被当成失败运行展示，点开全是坏链。
+    判据：目录内无 Phase* 产物且无 .pipeline_manifest.json = 不是运行。
+    """
     out_dir = get_output_dir()
     if not out_dir.is_dir():
         return []
@@ -49,8 +56,17 @@ def scan_run_dirs() -> list[dict]:
         if not d.is_dir():
             continue
         artifacts = sorted(
-            f.name for f in d.iterdir() if f.is_file() and not f.name.startswith(_LOG_PREFIX)
+            f.name
+            for f in d.iterdir()
+            if f.is_file() and not f.name.startswith(_LOG_PREFIX) and f.name != _CHECKPOINT
         )
+        if not artifacts and not (d / _CHECKPOINT).exists():
+            continue
+        # 无 task log 的 Phase 产物目录 = 从未真正跑过管道（手工拷贝/半途
+        # 搬运的残片，如 output/output、output/requirement）——状态无从
+        # 判定，产物引用也是坏链，不进列表
+        if not any(f.name.startswith(_LOG_PREFIX) for f in d.iterdir() if f.is_file()):
+            continue
         runs.append(
             {
                 "name": d.name,

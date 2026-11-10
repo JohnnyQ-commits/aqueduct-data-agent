@@ -37,6 +37,8 @@ def test_list_merges_live_run_over_history(client, fresh_registry, tmp_path):
 def test_list_idle_only_history(client, fresh_registry, tmp_path):
     (tmp_path / "old_run").mkdir()
     (tmp_path / "old_run" / "Phase6-交付总报告.md").write_text("x", encoding="utf-8")
+    # 扫盘判据：有产物还需有 task log 才算运行目录（registry 扫盘契约）
+    (tmp_path / "old_run" / "task.2026-10-28.log").write_text("log", encoding="utf-8")
     resp = client.get("/api/runs")
     assert resp.status_code == 200
     items = resp.json()
@@ -202,7 +204,7 @@ def test_logs_tail_returns_last_lines(client, fresh_registry, tmp_path):
     converge-20261110 会话实录：原型有彩色日志面板，实施计划 Task 13
     草案将其砍掉——按原型补回。tail=N 默认 200 行，日志缺失 404。
     """
-    fresh_registry  # fixture：隔离 output 目录（tmp_path 注入）
+    _ = fresh_registry  # fixture：隔离 output 目录（tmp_path 注入）
     run_dir = tmp_path / "需求X"
     run_dir.mkdir()
     log = run_dir / "task.2026-11-10.log"

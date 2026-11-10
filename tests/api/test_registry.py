@@ -82,3 +82,27 @@ def test_start_once_concurrent_single_winner(fresh_registry):
     assert r.is_running() is True
     assert r.session is not None
     assert r.session.worker_args["requirement_name"] == winners[0]
+
+
+def test_scan_excludes_checkpoint_and_skips_root_state_dirs(fresh_registry, tmp_path):
+    """.pipeline_manifest.json 不算交付物；「output/requirement」这类工作目录不进列表。
+
+    converge-20261110 会话实录：列表首行出现「output 失败 4 个交付物」——
+    根 output/ 下混进了游离工作目录（cache/子产物平铺），点开全是坏链。
+    """
+    _make_run(tmp_path, "run_ok", with_report=True)
+    d = tmp_path / "run_ok"
+    (d / ".pipeline_manifest.json").write_text("{}", encoding="utf-8")
+    # 游离目录：有 Phase 产物但无 task log（手工拷贝/搬运残片，从未跑过管道）
+    stray = tmp_path / "output"
+    stray.mkdir()
+    (stray / "Phase1-需求理解摘要.md").write_text("x", encoding="utf-8")
+    # 纯工作目录：既无产物也无 checkpoint
+    junk = tmp_path / "ui_repro"
+    junk.mkdir()
+
+    runs = {r["name"]: r for r in reg.scan_run_dirs()}
+    assert "run_ok" in runs
+    assert ".pipeline_manifest.json" not in runs["run_ok"]["artifacts"]
+    assert "output" not in runs, "无 task log 的产物残片不进列表"
+    assert "ui_repro" not in runs, "空工作目录不进列表"
