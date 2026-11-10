@@ -30,9 +30,18 @@ export default function RunList() {
             {runs.map((r) => (
               <tr key={r.name} style={{ borderTop: "1px solid var(--border)" }}>
                 <td style={{ padding: 8 }}>
-                  <Link to={`/run/${encodeURIComponent(r.name)}`} style={{ color: "var(--accent)" }}>
-                    {r.name}
+                  <Link
+                    to={`/run/${encodeURIComponent(r.name)}`}
+                    style={{ color: "var(--accent)", fontWeight: 600 }}
+                  >
+                    {r.title || r.name}
                   </Link>
+                  {r.digest && (
+                    <div style={{ color: "var(--text-dim)", fontSize: 12, maxWidth: 420,
+                      whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {r.digest}
+                    </div>
+                  )}
                 </td>
                 <td><Badge status={r.status} /></td>
                 <td style={{ color: "var(--text-dim)" }}>{new Date(r.created_at).toLocaleString()}</td>

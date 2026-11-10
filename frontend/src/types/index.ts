@@ -9,6 +9,8 @@ export type RunStatus =
 
 export interface RunSummary {
   name: string;
+  title?: string;
+  digest?: string;
   status: RunStatus;
   created_at: string;
   artifact_count: number;

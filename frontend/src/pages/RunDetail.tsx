@@ -56,7 +56,7 @@ export default function RunDetail() {
     <div>
       <p><Link to="/">← 返回列表</Link></p>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-        <h2 style={{ margin: 0 }}>{decoded}</h2>
+        <h2 style={{ margin: 0 }}>{history?.title || decoded}</h2>
         <Badge status={status} />
         {live?.duration_seconds != null && (
           <span style={{ color: "var(--text-dim)" }}>{live.duration_seconds.toFixed(1)}s</span>
