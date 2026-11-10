@@ -37,5 +37,11 @@ def _mount_frontend(app: FastAPI) -> None:
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str) -> FileResponse:
-        # /api/* 已由 router 先行匹配；其余全部回落 index.html（单页路由）
-        return FileResponse(dist / "index.html")
+        # /api/* 已由 router 先行匹配；其余全部回落 index.html（单页路由）。
+        # no-store：index.html 引用带 hash 的 assets，重新构建后浏览器若缓存
+        # 旧 index 会一直加载旧 bundle——UI 改版后用户看到的是上一个版本
+        # （2026-11-10 实录：列表卡片改版后页面仍是旧表格）。
+        return FileResponse(
+            dist / "index.html",
+            headers={"Cache-Control": "no-store, must-revalidate"},
+        )
