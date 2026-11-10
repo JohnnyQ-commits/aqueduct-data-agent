@@ -61,21 +61,36 @@ def _recover_run_identity(d: Path) -> tuple[str, str]:
         except Exception:
             requirement = ""
     if not requirement:
-        phase1 = d / "Phase1-需求理解摘要.md"
-        if phase1.exists():
+        # 无 checkpoint（旧运行）：Phase1 H1 → Phase2 设计方案标题 → 交付总报告
+        for fname, strip_prefixes, strip_suffix in (
+            ("Phase1-需求理解摘要.md", ("需求理解摘要：",), None),
+            ("Phase2-设计方案.md", (), ("数据设计方案", "设计方案")),
+            ("Phase6-交付总报告.md", (), ("项目交付总报告",)),
+        ):
+            f = d / fname
+            if not f.exists():
+                continue
             try:
                 first = ""
-                for line in phase1.read_text(encoding="utf-8").split("\n"):
+                for line in f.read_text(encoding="utf-8").split("\n"):
                     if line.strip().startswith("# "):
                         first = line.strip()[2:].strip()
                         break
-                if first.startswith("需求理解摘要："):
-                    first = first[len("需求理解摘要：") :]
-                title = first or d.name
-                return title, ""
             except Exception:
-                return d.name, ""
-    if not requirement:
+                continue
+            if not first:
+                continue
+            for prefix in strip_prefixes:
+                if first.startswith(prefix):
+                    first = first[len(prefix) :]
+            if strip_suffix:
+                for suf in strip_suffix:
+                    if suf in first:
+                        first = first.split(suf, 1)[0]
+                        break
+                first = first.strip(" —-·")
+            if first:
+                return first, ""
         return d.name, ""
 
     from ..engine.nodes.requirement import _extract_requirement_title

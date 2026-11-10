@@ -166,3 +166,17 @@ def test_scan_duration_none_when_unparseable(fresh_registry, tmp_path):
     (tmp_path / "run_u" / "task.2026-10-28.log").write_text("no timestamps\n", encoding="utf-8")
     item = {r["name"]: r for r in reg.scan_run_dirs()}["run_u"]
     assert item["duration_seconds"] is None
+
+
+def test_title_fallback_to_phase2_design_heading(fresh_registry, tmp_path):
+    """旧运行无 checkpoint、Phase1 无 H1 → 用 Phase2「# X — 数据设计方案」标题。"""
+    _make_run(tmp_path, "old_run", with_report=True)
+    (tmp_path / "old_run" / "Phase1-需求理解摘要.md").write_text(
+        "| 维度 | 说明 |\n|------|------|\n", encoding="utf-8"
+    )
+    (tmp_path / "old_run" / "Phase2-设计方案.md").write_text(
+        "**第一部分** — 设计方案：\n\n```markdown\n# 网点每日收派件汇总 — 数据设计方案\n```\n",
+        encoding="utf-8",
+    )
+    item = {r["name"]: r for r in reg.scan_run_dirs()}["old_run"]
+    assert item["title"] == "网点每日收派件汇总"
