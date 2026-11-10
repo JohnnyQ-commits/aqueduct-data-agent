@@ -9,10 +9,19 @@ from __future__ import annotations
 import tempfile
 from concurrent.futures import Future
 from pathlib import Path
+from unittest.mock import patch
 
-from src.aqueduct.engine.nodes.sql import wait_for_lineage
+from src.aqueduct.engine.nodes.sql import _lineage_fingerprint, wait_for_lineage
 from src.aqueduct.tools.lineage import LineageParser
 from src.aqueduct.tools.registry import get_tool
+
+
+def _fingerprinted_future(result: str, fingerprint: str) -> Future:
+    """构造带血缘版本戳的已完成 Future（_auto_lineage_async 启动时挂载）。"""
+    future = Future()
+    future.set_result(result)
+    future._lineage_fingerprint = fingerprint
+    return future
 
 
 def _write_sql(content: str) -> Path:
@@ -249,3 +258,93 @@ class TestWaitForLineageMermaid:
 
         assert "error" in (state.get("lineage_result") or {})
         assert "_lineage_future" not in state
+
+
+class TestLineageFreshnessGuard:
+    """第二十五刀（run 34 实录）：血缘产物新鲜度守护。
+
+    run 34：修复环 15:59 写回最终 SQL 后启动血缘 B（新 SQL），但血缘 A
+    （15:37 修前 SQL）后完成——_run_lineage_llm 无条件 save_artifact 覆盖
+    写，陈旧血缘图留盘，halt 交接单附错表产物。修法 = SQL 指纹版本戳：
+    启动时记当前 sql_content 指纹进 future 描述，落盘前校验指纹仍等于
+    当前 sql_content；不匹配（SQL 已被修复环再改）则跳过落盘——陈旧
+    产物不覆盖新鲜产物。wait_for_lineage 同款守护 state["lineage_result"]。
+    """
+
+    def _lineage_env(self, tmp_path: Path, sql: str):
+        """构造 _run_lineage_llm 运行环境：真实模板 + 可控落盘。"""
+        canonical = tmp_path / "Phase4-test.sql"
+        canonical.write_text(sql, encoding="utf-8")
+        (tmp_path / "lineage.tpl.md").write_text("血缘模板 {sql_content}", encoding="utf-8")
+        state = {"sql_content": sql, "sql_file": "output/test/Phase4-test.sql"}
+        saved = []
+        return state, canonical, saved
+
+    def test_stale_lineage_result_not_saved(self, tmp_path):
+        """完成时 SQL 指纹已变（修复环写回更新 SQL）→ 不落盘。"""
+        from src.aqueduct.engine.nodes import sql as sql_node
+
+        sql_a = "select a from old_table where inc_day = '1'" * 5
+        sql_b = "select b from new_table where inc_day = '2'" * 5
+        state, canonical, saved = self._lineage_env(tmp_path, sql_b)
+
+        with (
+            patch.object(sql_node, "call_llm", return_value="```mermaid\ngraph LR\nA-->B\n```"),
+            patch.object(
+                sql_node,
+                "save_artifact",
+                side_effect=lambda st, name, content: saved.append(name) or "",
+            ),
+            patch.object(sql_node, "_resolve_sql_path", return_value=canonical),
+            patch(
+                "src.aqueduct.config.settings.get_settings",
+                return_value=type("S", (), {"prompt_dir": tmp_path})(),
+            ),
+        ):
+            result = sql_node._run_lineage_llm(
+                state, "prompt", expected_fingerprint=_lineage_fingerprint(sql_a)
+            )
+
+        assert saved == [], "陈旧血缘不覆盖新鲜产物"
+        assert result == ""  # 返回空，wait_for_lineage 不写 state
+
+    def test_fresh_lineage_saved_normally(self, tmp_path):
+        """指纹仍匹配 → 正常落盘（守护不误伤）。"""
+        from src.aqueduct.engine.nodes import sql as sql_node
+
+        sql = "select a from t where inc_day = '1'" * 5
+        state, canonical, saved = self._lineage_env(tmp_path, sql)
+
+        with (
+            patch.object(sql_node, "call_llm", return_value="```mermaid\ngraph LR\nA-->B\n```"),
+            patch.object(
+                sql_node,
+                "save_artifact",
+                side_effect=lambda st, name, content: saved.append(name) or "",
+            ),
+            patch.object(sql_node, "_resolve_sql_path", return_value=canonical),
+            patch(
+                "src.aqueduct.config.settings.get_settings",
+                return_value=type("S", (), {"prompt_dir": tmp_path})(),
+            ),
+        ):
+            result = sql_node._run_lineage_llm(
+                state, "prompt", expected_fingerprint=_lineage_fingerprint(sql)
+            )
+
+        assert saved == ["Phase4-字段级血缘图.md"]
+        assert "graph LR" in result
+
+    def test_wait_for_lineage_stale_future_skips_state_write(self):
+        """wait_for_lineage：future 带旧指纹 + state sql_content 已变 → 不写 lineage_result。"""
+        state = {
+            "_lineage_future": _fingerprinted_future(
+                TestWaitForLineageMermaid._RESPONSE, _lineage_fingerprint("select old")
+            ),
+            "sql_content": "select new",
+        }
+
+        wait_for_lineage(state)
+
+        assert "lineage_result" not in state
+        assert "_lineage_future" not in state  # 资源照常清理

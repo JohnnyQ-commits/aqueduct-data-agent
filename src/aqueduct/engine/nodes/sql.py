@@ -1087,9 +1087,13 @@ def _auto_lineage_async(state: WorkflowState, sql_path: str) -> None:
         prompt = tpl_path.read_text(encoding="utf-8")
         prompt = prompt.replace("{sql_content}", sql_content)
 
-        # 在后台线程中执行 LLM 调用
+        # 在后台线程中执行 LLM 调用（第二十五刀：启动时挂 SQL 指纹版本戳，
+        # 修复环写回新 SQL 后启动的血缘 B 与先启动的 A 各带各自指纹，
+        # 落盘前校验防陈旧覆盖）
         executor = ThreadPoolExecutor(max_workers=1)
-        future = executor.submit(_run_lineage_llm, state, prompt)
+        fingerprint = _lineage_fingerprint(sql_content)
+        future = executor.submit(_run_lineage_llm, state, prompt, expected_fingerprint=fingerprint)
+        future._lineage_fingerprint = fingerprint
         state["_lineage_future"] = future
         state["_lineage_executor"] = executor
         logger.info("血缘 LLM 调用已在后台启动（不阻塞 review）")
@@ -1097,9 +1101,36 @@ def _auto_lineage_async(state: WorkflowState, sql_path: str) -> None:
         logger.warning("LLM 血缘生成启动失败，跳过", exc_info=True)
 
 
-def _run_lineage_llm(state: WorkflowState, prompt: str) -> str:
-    """在线程中执行的 LLM 血缘生成。"""
+def _lineage_fingerprint(sql_content: str) -> str:
+    """血缘版本戳：SQL 内容指纹（第二十五刀）。
+
+    run 34 实录：修复环写回最终 SQL 后启动血缘 B，血缘 A（修前 SQL）
+    后完成且无条件 save_artifact 覆盖写——陈旧血缘图留盘，halt 交接单
+    附错表产物。指纹在血缘启动时挂到 future 上，落盘前校验仍等于当前
+    sql_content；不匹配则跳过落盘（陈旧产物不覆盖新鲜产物）。
+    """
+    import hashlib
+
+    return hashlib.sha256(sql_content.encode("utf-8")).hexdigest()[:16]
+
+
+def _run_lineage_llm(state: WorkflowState, prompt: str, expected_fingerprint: str = "") -> str:
+    """在线程中执行的 LLM 血缘生成。
+
+    expected_fingerprint（第二十五刀）：启动时的 SQL 指纹。完成落盘前
+    重算当前 sql_content 指纹，不匹配（修复环已写回新 SQL）则跳过落盘
+    并返回空串——陈旧产物不覆盖新鲜产物，state 写入由 wait_for_lineage
+    的同款守护拦截。
+    """
     result = call_llm(state, "lineage", prompt)
+    if expected_fingerprint and _lineage_fingerprint(state.get("sql_content", "")) != (
+        expected_fingerprint
+    ):
+        logger.warning(
+            "[task=%s] 血缘新鲜度守护: SQL 已被修复环更新（指纹不匹配），跳过陈旧血缘落盘",
+            state.get("metadata", {}).get("requirement_name", "etl_sql"),
+        )
+        return ""
     save_artifact(state, "Phase4-字段级血缘图.md", result)
     logger.info("LLM 血缘生成完成: %d 字符", len(result))
     return result
@@ -1129,6 +1160,17 @@ def wait_for_lineage(state: WorkflowState) -> None:
 
     try:
         result = future.result(timeout=300)  # 最多等待 5 分钟
+        # 第二十五刀（run 34 实录）：新鲜度守护——future 挂的 SQL 指纹与
+        # 当前 sql_content 不匹配（血缘启动后 SQL 被修复环写回）时，
+        # 该 future 产物已过时且落盘层已跳过（_run_lineage_llm），state
+        # 同样不写——否则陈旧 mermaid 覆盖修复环刷新后的新血缘。
+        fp = getattr(future, "_lineage_fingerprint", "")
+        if fp and _lineage_fingerprint(state.get("sql_content", "")) != fp:
+            logger.warning(
+                "[task=%s] 血缘新鲜度守护: future 指纹过期，跳过 lineage_result 写入",
+                state.get("metadata", {}).get("requirement_name", "code_review"),
+            )
+            return
         mermaid = _extract_mermaid(result)
         if mermaid:
             state["lineage_result"] = {
