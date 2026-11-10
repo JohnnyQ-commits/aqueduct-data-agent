@@ -483,7 +483,33 @@ def render_scorecard(scores: list[CaseScore], date: str) -> str:
             for dim, counts in s.review_by_dimension.items():
                 lines.append(f"| {dim} | {counts['critical']} | {counts['warning']} |")
         lines.append("")
+
+    # 立项 A：badcase 形态重放节（全拦住 = 守护链无退化；库为空不渲染空壳）
+    lines += _render_badcase_section()
     return "\n".join(lines)
+
+
+def _render_badcase_section() -> list[str]:
+    """badcase 重放摘要（评分卡尾部）。库缺失/为空时返回空（不渲染空壳）。"""
+    try:
+        from .evals_badcases import load_badcases, replay_all
+    except Exception:
+        return []
+    try:
+        if not load_badcases():
+            return []
+        summary = replay_all()
+    except Exception:
+        return []
+    head = ["", "## badcase 形态重放", ""]
+    if not summary["failed"]:
+        return head + [f"- ✅ 全部拦住（{summary['passed']}/{summary['total']}）——守护链无退化", ""]
+    return head + [
+        f"- ❌ {summary['passed']}/{summary['total']} 通过，退化: "
+        + "、".join(summary["failed"])
+        + "——守护被后续改动打穿，先修再发版",
+        "",
+    ]
 
 
 def _default_pipeline(case: EvalCase, manifest_dir: Path, output_dir: Path) -> dict:
