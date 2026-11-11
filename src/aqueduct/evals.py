@@ -161,6 +161,9 @@ class CaseScore:
     review_by_dimension: dict[str, dict[str, int]] = field(default_factory=dict)
     # 去模板化 P-rubric：设计方案个性化质量度量（观察项，不门禁）
     design_quality: dict = field(default_factory=dict)
+    # 立项 B：审查发现溯源摘要（[{severity, message, anchors, earliest_phase}]，
+    # 观察项不门禁——锚点机械匹配各 Phase 产物的最早出现时点）
+    findings_trace: list = field(default_factory=list)
 
     @property
     def review_summary(self) -> str:
@@ -407,6 +410,24 @@ def score_case(
             case.required_keywords.get("Phase2-设计方案.md"),
         )
 
+    # 立项 B: 缺陷溯源（观察项）——Critical/Warning 发现按锚点机械匹配
+    # 各 Phase 产物文本，标注最早出现时点；异常不阻断评分
+    traceable = [i for i in review_issues if i.get("severity") in ("Critical", "Warning")]
+    try:
+        from .engine.traceability import trace_findings
+
+        findings_trace = [
+            {
+                "severity": t["severity"],
+                "message": t.get("message", "")[:60],
+                "anchors": t["trace"]["anchors"],
+                "earliest_phase": t["trace"]["earliest_phase"],
+            }
+            for t in trace_findings(traceable, state)
+        ]
+    except Exception:
+        findings_trace = []
+
     return CaseScore(
         case=case,
         checks=checks,
@@ -418,6 +439,7 @@ def score_case(
         review_confirmations=review_confirmations,
         review_by_dimension=review_by_dimension,
         design_quality=design_quality,
+        findings_trace=findings_trace,
     )
 
 
@@ -482,6 +504,20 @@ def render_scorecard(scores: list[CaseScore], date: str) -> str:
             ]
             for dim, counts in s.review_by_dimension.items():
                 lines.append(f"| {dim} | {counts['critical']} | {counts['warning']} |")
+        # 立项 B：缺陷溯源列——审查发现按锚点机械匹配各 Phase 产物，
+        # 标注最早出现时点（None = 纯审查幻觉/表述漂移，oracle 改判姊妹信号）
+        if s.findings_trace:
+            lines += [
+                "",
+                "| 缺陷（Critical/Warning） | 锚点 | 最早出现 |",
+                "|---|---|---|",
+            ]
+            for t in s.findings_trace:
+                lines.append(
+                    f"| [{t['severity']}] {t['message'][:40]} "
+                    f"| {', '.join(t['anchors'][:2]) or '—'} "
+                    f"| {t['earliest_phase'] or '（无命中）'} |"
+                )
         lines.append("")
 
     # 立项 A：badcase 形态重放节（全拦住 = 守护链无退化；库为空不渲染空壳）
