@@ -348,3 +348,56 @@ class TestLineageFreshnessGuard:
 
         assert "lineage_result" not in state
         assert "_lineage_future" not in state  # 资源照常清理
+
+
+class TestLineageAliasResolution:
+    """表级/字段级血缘的别名与子查询解析（UI 血缘图实录 2026-11-10）。
+
+    E2E 实录：source_tables 混入 `p1.dept_code` 这类 alias.column，
+    字段 sources 的 table 恒为 unknown——血缘图 9 个假节点、字段连线
+    全指向 unknown，原型形态无法呈现。
+    """
+
+    _SQL = """
+    insert overwrite table dm_x.dws_dept_waybill_daily_di partition (inc_day='20260101')
+    select
+        p1.dept_code as dept_code,
+        dim.dept_name as dept_name
+    from (
+        select dept_code, count(1) as pickup_cnt
+        from dm_x.dwd_pickup_waybill_info_dtl_di
+        where inc_day = '20260101'
+        group by dept_code
+    ) p1
+    left join dim.dim_dept_info_df dim
+        on p1.dept_code = dim.dept_code
+    ;
+
+    insert overwrite table dm_x.dws_dept_waybill_daily_di partition (inc_day='20260101')
+    select 1;
+    """
+
+    def test_source_tables_only_real_tables(self):
+        path = _write_sql(self._SQL)
+        try:
+            parser = LineageParser(path)
+            parser.load_sql()
+            parser.parse_table_lineage()
+            assert parser.source_tables == [
+                "dm_x.dwd_pickup_waybill_info_dtl_di",
+                "dim.dim_dept_info_df",
+            ], "只保留 from/join 后的真实表名，不混 alias.column"
+        finally:
+            path.unlink()
+
+    def test_field_sources_resolve_subquery_alias(self):
+        path = _write_sql(self._SQL)
+        try:
+            parser = LineageParser(path)
+            parser.load_sql()
+            parser.parse_field_lineage()
+            by_target = {f["target_field"]: f["sources"][0] for f in parser.field_lineage}
+            assert by_target["dept_code"]["table"] == "dm_x.dwd_pickup_waybill_info_dtl_di"
+            assert by_target["dept_name"]["table"] == "dim.dim_dept_info_df"
+        finally:
+            path.unlink()

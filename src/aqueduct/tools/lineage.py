@@ -12,12 +12,39 @@ from typing import Any
 
 from ..tools.base import BaseTool, ToolResult
 from ..tools.registry import register_tool
-from ..utils.regex import RE_INSERT_OVERWRITE, RE_TABLE_NAME
+from ..utils.regex import RE_INSERT_OVERWRITE
 
 logger = logging.getLogger(__name__)
 
 # 血缘解析专用正则
 RE_SELECT_BLOCK = re.compile(r"select\s+(.*?)\s+from", re.IGNORECASE | re.DOTALL)
+_RE_FROM_TABLE = re.compile(r"(?:from|join)\s+([a-zA-Z_]\w*\.[a-zA-Z_]\w*)", re.IGNORECASE)
+_RE_COLUMN_REF = re.compile(r"([a-zA-Z_]\w*)\.[a-zA-Z_]\w*")
+
+
+def _subquery_source_table(sql: str, alias: str) -> str:
+    """子查询别名解析：找 ") alias"，回找匹配左括号，取子查询内首个 from 表。"""
+    m = re.search(r"\)\s*" + re.escape(alias) + r"(?!\w)", sql)
+    if not m:
+        return ""
+    depth = 0
+    open_idx = -1
+    for i in range(m.start(), -1, -1):
+        ch = sql[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                open_idx = i
+                break
+    if open_idx < 0:
+        return ""
+    inner = sql[open_idx : m.start()]
+    tm = re.search(r"from\s+([a-zA-Z_]\w*\.[a-zA-Z_]\w*)", inner, re.IGNORECASE)
+    return tm.group(1) if tm else ""
+
+
 RE_FIELD_ALIAS = re.compile(r"([\w\(\)\.\s+\-*/]+)\s+as\s+(\w+)", re.IGNORECASE)
 
 
@@ -43,11 +70,12 @@ class LineageParser:
         if m_target:
             self.target_table = m_target.group(1)
 
-        all_tables = RE_TABLE_NAME.findall(self.sql_content)
+        # 只认 from/join 后紧跟的库.表名——RE_TABLE_NAME 会连 alias.column
+        # （p1.dept_code）一起吞进来，血缘图出现一堆假表节点（UI 实录）。
         seen = {self.target_table}
-        for db, tbl in all_tables:
-            full = f"{db}.{tbl}"
-            if full not in seen:
+        for m in _RE_FROM_TABLE.finditer(self.sql_content):
+            full = m.group(1)
+            if full.lower() not in {t.lower() for t in seen}:
                 self.source_tables.append(full)
                 seen.add(full)
 
@@ -68,6 +96,14 @@ class LineageParser:
             if not cte_prefix_pattern.search(self.sql_content):
                 alias_map[alias] = tbl
 
+        # 子查询别名：") p1" 形态——回找匹配的左括号，取子查询首个 from 表
+        for prefix in {p.split(".")[0] for p in _RE_COLUMN_REF.findall(self.sql_content)}:
+            if prefix in alias_map:
+                continue
+            tbl = _subquery_source_table(self.sql_content, prefix)
+            if tbl:
+                alias_map[prefix] = tbl
+
         # 2. 提取 INSERT 语句后的 SELECT 块
         insert_match = RE_INSERT_OVERWRITE.search(self.sql_content)
         search_start = insert_match.end() if insert_match else 0
@@ -84,7 +120,8 @@ class LineageParser:
                     prefix = parts[0]
                     if prefix in alias_map:
                         source_info["table"] = alias_map[prefix]
-                        source_info["field"] = parts[1]
+                        # 正则可能带出 "dept_code)" 之类尾巴，剥非标识符字符
+                        source_info["field"] = re.sub(r"\W", "", parts[1])
 
                 self.field_lineage.append(
                     {
