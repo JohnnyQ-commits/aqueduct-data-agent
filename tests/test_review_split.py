@@ -1537,3 +1537,26 @@ class TestDdlPartitionDuplicateGate:
 
         msgs = [i.get("message", "") for i in state.get("_review_issues", [])]
         assert any("建表语句" in m and "inc_day" in m for m in msgs), "重复列 Critical 注入"
+
+
+class TestConvergenceAwareBudget:
+    """收敛感知预算（converge-20261110 实录）：Critical 严格下降就继续修。
+
+    case 3 逐轮 18→15→6→4 被固定 3 轮卡死；case 2 3→2→2→2 平台期应早停。
+    判据：历史严格下降 → 超出 max_fix_iterations 仍放行（硬上限 5）；
+    平台期/回升 → 按原 max 轮数 halt。
+    """
+
+    def test_decide_extends_budget_while_decreasing(self):
+        from src.aqueduct.engine.nodes.review import _decide_fix_budget
+
+        # 历史 [18,15,6]，本轮 4 → 严格下降，fix_iterations=3(max) 仍放行
+        assert _decide_fix_budget([18, 15, 6, 4], fix_iterations=3, max_rounds=3) == "fix"
+        # 已到硬上限 5 → 不再放行
+        assert _decide_fix_budget([18, 15, 6, 4, 3], fix_iterations=5, max_rounds=3) == "halt"
+        # 平台期 2→2 → halt
+        assert _decide_fix_budget([3, 2, 2], fix_iterations=3, max_rounds=3) == "halt"
+        # 回升 4→7 → halt
+        assert _decide_fix_budget([4, 7], fix_iterations=3, max_rounds=3) == "halt"
+        # 未达 max 一律 fix（保持既有语义）
+        assert _decide_fix_budget([5], fix_iterations=0, max_rounds=3) == "fix"

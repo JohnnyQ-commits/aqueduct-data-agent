@@ -794,6 +794,32 @@ def _count_dynamic_partition_cols(part_segment: str) -> int:
     return count
 
 
+# 收敛感知预算硬上限（converge-20261110 实录：case 3 逐轮 18→15→6→4，
+# 固定 3 轮把正在收敛的修复掐死；平台期/回升则按 max 轮正常 halt）。
+_HARD_FIX_ROUNDS = 5
+
+
+def _decide_fix_budget(history: list[int], fix_iterations: int, max_rounds: int) -> str:
+    """修复预算判定：返回 "fix" 继续修 / "halt" 终止。
+
+    Args:
+        history: 每轮复审的 Critical 数（含本轮）。
+        fix_iterations: 已消耗修复轮数。
+        max_rounds: 配置的常规轮数上限。
+
+    规则：未达常规上限一律继续（既有语义不变）；达上限后仅当 Critical 数
+    较上轮**严格下降**且未到硬上限才放行——平台期与回升都 halt。
+    """
+    if not history:
+        return "fix"
+    if fix_iterations < max_rounds:
+        return "fix"
+    decreasing = len(history) >= 2 and history[-1] < history[-2]
+    if decreasing and fix_iterations < _HARD_FIX_ROUNDS:
+        return "fix"
+    return "halt"
+
+
 def _ddl_partition_duplicate_issues(state: WorkflowState) -> list[dict[str, str]]:
     """DDL 建表语句同名重复列（普通列 ∩ 分区列）→ Critical（确定性，零 token）。
 
@@ -1198,6 +1224,10 @@ def node_review(state: WorkflowState) -> WorkflowState:
         from ...config.settings import get_settings
 
         max_fix_iterations = get_settings().max_fix_iterations
+        # 收敛感知预算：记录每轮 Critical 数（复审回跳逐轮追加）
+        history = [*(state.get("_critical_history") or []), critical_count]
+        state["_critical_history"] = history
+        budget_decision = _decide_fix_budget(history, fix_iterations, max_fix_iterations)
 
         # 审查门禁旁路（review_enforce=False）：发现照记（记分卡如实呈现），
         # 不触发修复循环、不 halt——评估基线快速通过模式。默认 True 不变。
@@ -1211,7 +1241,7 @@ def node_review(state: WorkflowState) -> WorkflowState:
                 critical_count,
                 warning_count,
             )
-        elif critical_count > 0 and fix_iterations < max_fix_iterations:
+        elif critical_count > 0 and budget_decision == "fix":
             logger.warning(
                 "[task=%s] 审查发现 %d Critical + %d Warning，启动修复循环（%d/%d）",
                 req_name,
@@ -1224,11 +1254,14 @@ def node_review(state: WorkflowState) -> WorkflowState:
             state["_review_issues"] = issues
         else:
             state["_needs_fix_loop"] = False
-            if critical_count > 0 and fix_iterations >= max_fix_iterations:
-                # P0 自动暂停：Critical 问题在修复循环后仍然存在，终止管道
+            if critical_count > 0 and budget_decision == "halt":
+                # P0 自动暂停：Critical 问题在修复循环后仍然存在，终止管道。
+                # 收敛感知扩展过预算时按实际轮数报（history 长度 - 1 次复审）
+                rounds_used = max(fix_iterations, max_fix_iterations)
                 msg = (
                     f"[终止] 审查发现 {critical_count} 个 Critical 问题"
-                    f"经 {max_fix_iterations} 轮修复仍未解决，管道终止"
+                    f"经 {rounds_used} 轮修复仍未解决（Critical 轨迹 {'→'.join(map(str, history))}），"
+                    "管道终止"
                 )
                 logger.error("[task=%s] %s", req_name, msg)
                 _save_halt_followup(state, req_name, issues, msg)
