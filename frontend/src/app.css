@@ -133,11 +133,11 @@ details.req-src summary:hover { color: var(--text); }
 
 /* 血缘图表级节点（原型 .lineage-node 形态） */
 .lineage-node { background: var(--panel-2); border: 1.5px solid var(--accent); border-radius: 8px;
-  padding: 10px 14px; min-width: 170px; box-shadow: 0 4px 12px rgba(0,0,0,.35); }
+  padding: 10px 14px; width: 250px; box-shadow: 0 4px 12px rgba(0,0,0,.35); }
 .lineage-node.source { border-color: var(--text-dim); }
 .lineage-node.target { border-color: var(--ok); }
 .lineage-node .tbl { font-family: "Cascadia Code", Consolas, monospace; font-weight: 700;
-  font-size: 12px; color: var(--accent); }
+  font-size: 11px; color: var(--accent); word-break: break-all; line-height: 1.5; }
 .lineage-node.source .tbl { color: var(--text); }
 .lineage-node.target .tbl { color: var(--ok); }
 .lineage-node .fields { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border);

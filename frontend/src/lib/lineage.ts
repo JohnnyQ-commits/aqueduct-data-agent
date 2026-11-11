@@ -70,6 +70,13 @@ export function lineageToTableFlow(p: LineagePayload): { nodes: Node[]; edges: E
     });
   });
 
+  // 来源表多时按列排布（每列 3 张）——单列 9 张表会把 fitView 缩小到看不清
+  const PER_COL = 3;
+  const COL_GAP = 340;
+  const ROW_GAP = 160;
+  const targetX = 40 + Math.ceil(p.source_tables.length / PER_COL) * COL_GAP;
+  const targetY = 40 + ((Math.min(p.source_tables.length, PER_COL) - 1) * ROW_GAP) / 2;
+
   nodes.push({
     id: targetId,
     type: "lineage",
@@ -78,16 +85,18 @@ export function lineageToTableFlow(p: LineagePayload): { nodes: Node[]; edges: E
       name: p.target_table,
       fields: p.field_lineage.map((f) => f.target_field),
     },
-    position: { x: 460, y: 0 },
+    position: { x: targetX, y: targetY },
   });
 
   p.source_tables.forEach((src, i) => {
     const id = `t:${src}`;
+    const col = Math.floor(i / PER_COL);
+    const row = i % PER_COL;
     nodes.push({
       id,
       type: "lineage",
       data: { kind: "source", name: src, fields: sourceFields.get(src) ?? [] },
-      position: { x: 0, y: i * 170 },
+      position: { x: 40 + col * COL_GAP, y: 40 + row * ROW_GAP },
     });
     edges.push({
       id: `${id}->${targetId}`,
