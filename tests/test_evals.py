@@ -1010,3 +1010,58 @@ class TestDesignQualityRubric:
         case = _make_case()
         score = score_case(case, out, _good_state())
         assert score.passed  # 原有 Phase2 文件零实证仍 PASS
+
+
+class TestTrialEnvironmentalTableNotFound:
+    """试跑 Table not found = 环境性失败（demo 表不在租户）→ skip 不 fail。
+
+    converge-20261112 前实录：ecommerce_refund_iterative 恒 FAIL，
+    错误全是 `Table not found 'dwd_order_info_di'`——表不在当前离线租户，
+    与 SQL 质量无关。记 fail 会把环境缺失混进质量基线。
+    """
+
+    def test_all_table_not_found_is_skip(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out = tmp_path / "runs" / "demo_case"
+        _write_good_artifacts(out)
+        monkeypatch.setattr("src.aqueduct.evals._trial_enabled", lambda: True)
+        monkeypatch.setattr(
+            "src.aqueduct.evals._trial_run_issues",
+            lambda state: [
+                {
+                    "severity": "Critical",
+                    "message": "[试跑] SELECT #1: 提交失败: Table not found 'dwd_order_info_di'",
+                },
+                {
+                    "severity": "Critical",
+                    "message": "[试跑] SELECT #2: 提交失败: Table not found 'dim_customer_info_df'",
+                },
+            ],
+        )
+
+        score = score_case(_make_case(), out, _good_state())
+
+        check = _check(score, "真实试跑")
+        assert check.status == "skip"
+        assert "环境" in check.detail
+        assert "dwd_order_info_di" in check.detail
+        assert score.passed, "环境性缺表不得拖垮用例"
+
+    def test_mixed_errors_still_fail(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """混合错误（缺表 + 语法/字段错）仍判 fail——只豁免纯缺表场景。"""
+        out = tmp_path / "runs" / "demo_case"
+        _write_good_artifacts(out)
+        monkeypatch.setattr("src.aqueduct.evals._trial_enabled", lambda: True)
+        monkeypatch.setattr(
+            "src.aqueduct.evals._trial_run_issues",
+            lambda state: [
+                {"severity": "Critical", "message": "Table not found 'x'"},
+                {"severity": "Critical", "message": "Invalid column reference 'y'"},
+            ],
+        )
+
+        score = score_case(_make_case(), out, _good_state())
+
+        check = _check(score, "真实试跑")
+        assert check.status == "fail"

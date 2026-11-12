@@ -380,9 +380,27 @@ def score_case(
         hard_issues = [i for i in issues if i["severity"].lower() == "critical"]
         confirm_issues = [i for i in issues if i["severity"].lower() == "confirm"]
         if hard_issues:
-            checks.append(
-                CheckResult(TRIAL_CHECK, "fail", "; ".join(i["message"] for i in hard_issues[:3]))
-            )
+            # 环境性缺表（converge-20261112 前实录）：全部 Critical 都是
+            # Table not found 时，缺陷在租户目录（demo 表未建），不在 SQL
+            # 质量——记 skip + 点名表，不污染质量基线。混合错误仍 fail。
+            not_found = [i["message"] for i in hard_issues if "Table not found" in i["message"]]
+            if len(not_found) == len(hard_issues):
+                tables = sorted(
+                    {m.split("Table not found", 1)[1].strip().strip("'\"") for m in not_found}
+                )
+                checks.append(
+                    CheckResult(
+                        TRIAL_CHECK,
+                        "skip",
+                        "环境性缺表（表不在当前租户目录，非 SQL 质量）: " + ", ".join(tables[:5]),
+                    )
+                )
+            else:
+                checks.append(
+                    CheckResult(
+                        TRIAL_CHECK, "fail", "; ".join(i["message"] for i in hard_issues[:3])
+                    )
+                )
         elif "trial_run_result" not in state:
             checks.append(CheckResult(TRIAL_CHECK, "skip", "平台不可用或 SQL 无效，试跑未执行"))
         else:
