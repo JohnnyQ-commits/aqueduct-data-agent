@@ -89,6 +89,124 @@
         ]
       },
       "min_dqc_cases": 10
+    },
+    {
+      "name": "monthly_customer_benefit",
+      "requirement": "cases/monthly_customer_benefit.md",
+      "scenario": "greenfield",
+      "required_artifacts": [
+        "Phase1-需求理解摘要.md",
+        "Phase2-设计方案.md",
+        "Phase3-表结构.sql",
+        "Phase4-monthly_customer_benefit.sql",
+        "Phase5-数据质量测试.sql",
+        "Phase6-Design.md",
+        "Phase6-交付总报告.md",
+        "Phase6-知识沉淀.md"
+      ],
+      "required_keywords": {
+        "Phase3-表结构.sql": [
+          "ads_monthly_customer_benefit",
+          "monthly_pickup_cnt",
+          "monthly_daily_avg",
+          "inc_day"
+        ],
+        "Phase4-monthly_customer_benefit.sql": [
+          "freight_monthly_acct_code",
+          "monthly_pickup_cnt",
+          "emp_total_info_d",
+          "inc_day"
+        ]
+      },
+      "min_dqc_cases": 10
+    },
+    {
+      "name": "saas_weekly_retention",
+      "requirement": "../examples/saas_weekly_retention.md",
+      "scenario": "greenfield",
+      "required_artifacts": [
+        "Phase1-需求理解摘要.md",
+        "Phase2-设计方案.md",
+        "Phase3-表结构.sql",
+        "Phase4-saas_weekly_retention.sql",
+        "Phase5-数据质量测试.sql",
+        "Phase6-Design.md",
+        "Phase6-交付总报告.md",
+        "Phase6-知识沉淀.md"
+      ],
+      "required_keywords": {
+        "Phase3-表结构.sql": [
+          "dws_user_weekly_retention_di",
+          "wau",
+          "retention_rate",
+          "inc_day"
+        ],
+        "Phase4-saas_weekly_retention.sql": [
+          "dwd_user_session_di",
+          "retention_rate",
+          "inc_day"
+        ]
+      },
+      "min_dqc_cases": 10
+    },
+    {
+      "name": "night_pickup_scene_detail",
+      "requirement": "cases/night_pickup_scene_detail.md",
+      "scenario": "iterative",
+      "required_artifacts": [
+        "Phase1-需求理解摘要.md",
+        "Phase2-设计方案.md",
+        "Phase3-表结构.sql",
+        "Phase4-night_pickup_scene_detail.sql",
+        "Phase5-数据质量测试.sql",
+        "Phase6-Design.md",
+        "Phase6-交付总报告.md",
+        "Phase6-知识沉淀.md"
+      ],
+      "required_keywords": {
+        "Phase3-表结构.sql": [
+          "dwd_night_pickup_scene_dtl_di",
+          "scene_base_time",
+          "inc_day"
+        ],
+        "Phase4-night_pickup_scene_detail.sql": [
+          "ads_scene_aoi_compete_endtime_di",
+          "night_order_flag",
+          "consigned_before_07",
+          "inc_day"
+        ]
+      },
+      "min_dqc_cases": 10
+    },
+    {
+      "name": "emp_tag_extension",
+      "requirement": "cases/emp_tag_extension.md",
+      "scenario": "iterative",
+      "required_artifacts": [
+        "Phase1-需求理解摘要.md",
+        "Phase2-设计方案.md",
+        "Phase3-表结构.sql",
+        "Phase4-emp_tag_extension.sql",
+        "Phase5-数据质量测试.sql",
+        "Phase6-Design.md",
+        "Phase6-交付总报告.md",
+        "Phase6-知识沉淀.md"
+      ],
+      "required_keywords": {
+        "Phase3-表结构.sql": [
+          "ads_sds_emp_info_label",
+          "is_ss_skill",
+          "is_qingyuan"
+        ],
+        "Phase4-emp_tag_extension.sql": [
+          "wyd_ti_user_tag",
+          "tag_coding",
+          "avail_status",
+          "is_ss_skill",
+          "is_qingyuan"
+        ]
+      },
+      "min_dqc_cases": 10
     }
   ]
 }
