@@ -138,14 +138,21 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
     if not sql_content or not issues:
         return state
 
-    # 最大迭代保护：防止无限循环
+    # 最大迭代保护：防止无限循环。收敛感知（converge-20261111）：review 侧
+    # 已按「Critical 严格下降可超 max、平台期/回升 halt」决策，这里必须同源
+    # ——否则 review 放行第 4 轮而 core 按固定 max 跳过，残留 Critical 却
+    # success=True（假通过实录）。
+    from .engine.nodes.review import _decide_fix_budget
+
     fix_iterations = state.get("fix_iterations", 0)
     max_fix_iterations = get_settings().max_fix_iterations
-    if fix_iterations >= max_fix_iterations:
+    history = state.get("_critical_history") or []
+    if _decide_fix_budget(history, fix_iterations, max_fix_iterations) == "halt":
         logger.warning(
-            "[task=%s] 修复循环: 已达最大迭代次数 %d，跳过",
+            "[task=%s] 修复循环: 预算判定 halt（已用 %d 轮，Critical 轨迹 %s），跳过",
             req_name,
-            max_fix_iterations,
+            fix_iterations,
+            "→".join(map(str, history)) or "-",
         )
         state["_needs_fix_loop"] = False
         return state

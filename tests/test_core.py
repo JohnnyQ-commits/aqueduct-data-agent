@@ -1819,3 +1819,79 @@ class TestDdlFixChannel:
             _run_fix_loop(first)
 
         assert sum(1 for c in calls if c[0] == "ddl_gen") == 1, "DDL 通道至多尝试 1 次"
+
+
+class TestConvergenceBudgetWiring:
+    """review 决策与 core 执行必须同源——收敛感知预算生效的关键。
+
+    converge-20261111 实录：review 已按「严格下降」放行第 4 轮，
+    core._run_fix_loop 仍按固定 max 跳过 → 残留 Critical 却 success=True
+    （假通过）。两处判据统一到 _decide_fix_budget。
+    """
+
+    _SQL = "select a from dwd.dwd_order_detail_di where inc_day = '20260101'"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact", side_effect=lambda s, n, c: f"output/{n}"
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block", side_effect=lambda x: x)
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_fix_runs_beyond_max_while_decreasing(
+        self, mock_llm, _mock_extract, _mock_valid, _mock_save
+    ):
+        captured: list[str] = []
+        mock_llm.side_effect = lambda st, t, p: captured.append(p) or self._SQL
+
+        state = {
+            "requirement": "test",
+            "mode": "dev",
+            "metadata": {"requirement_name": "test_req"},
+            "errors": [],
+            "artifacts": [],
+            "sql_content": self._SQL,
+            "_review_issues": [
+                {"severity": "Critical", "message": "SELECT * 违规", "dimension": "规范"}
+            ],
+            "_needs_fix_loop": True,
+            # 已用满 3 轮常规预算，但轨迹 18→15→6→4 严格下降
+            "fix_iterations": 3,
+            "_critical_history": [18, 15, 6, 4],
+        }
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            _run_fix_loop(state)
+
+        assert captured, "严格下降轨迹应放行超出常规轮数的修复"
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact", side_effect=lambda s, n, c: f"output/{n}"
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block", side_effect=lambda x: x)
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_fix_skips_on_plateau_beyond_max(
+        self, mock_llm, _mock_extract, _mock_valid, _mock_save
+    ):
+        captured: list[str] = []
+        mock_llm.side_effect = lambda st, t, p: captured.append(p) or self._SQL
+
+        state = {
+            "requirement": "test",
+            "mode": "dev",
+            "metadata": {"requirement_name": "test_req"},
+            "errors": [],
+            "artifacts": [],
+            "sql_content": self._SQL,
+            "_review_issues": [
+                {"severity": "Critical", "message": "SELECT * 违规", "dimension": "规范"}
+            ],
+            "_needs_fix_loop": True,
+            "fix_iterations": 3,
+            "_critical_history": [3, 2, 2],  # 平台期
+        }
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 3
+            _run_fix_loop(state)
+
+        assert not captured, "平台期不得继续烧轮次"

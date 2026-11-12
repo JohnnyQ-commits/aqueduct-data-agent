@@ -811,7 +811,8 @@ def _decide_fix_budget(history: list[int], fix_iterations: int, max_rounds: int)
     较上轮**严格下降**且未到硬上限才放行——平台期与回升都 halt。
     """
     if not history:
-        return "fix"
+        # 无轨迹（直接调用/历史 state）：退回固定轮数语义
+        return "fix" if fix_iterations < max_rounds else "halt"
     if fix_iterations < max_rounds:
         return "fix"
     decreasing = len(history) >= 2 and history[-1] < history[-2]
