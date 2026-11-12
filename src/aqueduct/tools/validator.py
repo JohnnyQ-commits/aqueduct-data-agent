@@ -76,6 +76,9 @@ _RE_IDENT = re.compile(r"\b([a-zA-Z_]\w*)\b")
 _RE_AS_ALIAS_TAIL = re.compile(r"\bas\s+\w+\s*$", re.IGNORECASE)
 _RE_ALIAS_AFTER_PAREN = re.compile(r"\s*([a-zA-Z_]\w*)")
 _RE_FROM_KEYWORD = re.compile(r"\bfrom\b", re.IGNORECASE)
+# 跨子查询引用列（检查 16）：别名限定引用 `alias.column`——
+# 只查限定引用（裸列歧义归检查 14，基表列不可知不查）
+_RE_QUALIFIED_IDENT = re.compile(r"\b([a-zA-Z_]\w*)\.([a-zA-Z_]\w*)\b")
 # SELECT 列表标量子查询（run12R 实录 2026-10-27）：外层 SELECT 输出列表中的
 # (select ...) 平台 Hive 直接 ParseException「cannot recognize input near
 # '(' 'select' ... in expression specification」——hive 不支持输出列表表达式
@@ -184,6 +187,7 @@ _CHECK_REGISTRY: tuple[tuple[str, str], ...] = (
     ("平台方言函数", "check_unsupported_functions"),
     ("分区谓词上下界", "check_partition_bound"),
     ("SELECT 列表标量子查询", "check_scalar_subquery"),
+    ("跨子查询引用列", "check_cross_subquery_columns"),
 )
 
 
@@ -702,6 +706,86 @@ class Validator:
                     f"Subqueries」。改为 {'.'.join([sources[0], name])}（外层逐列限定别名）",
                     line_num,
                 )
+
+    def check_cross_subquery_columns(self) -> None:
+        """检查 16: 跨子查询引用列 ⊆ 投影列（2026-11-11 提级 P0，ERROR）。
+
+        同族错误 3 次复发（第 21 刀 e.persk / 低效表A t1.city_code /
+        CR-011 表1 STEP2.5 e.dept_code）：外层 SELECT / JOIN ON 引用
+        `别名.列`，该列不在被引用子查询投影内 → 平台编译期
+        SemanticException「Column Not Found in Subquery」，修复环修机械
+        笔误效率极低。只查派生表（投影静态可知）；基表列不可知不查
+        （试跑兜底）。检查 14 同款基建复用（顶层括号组 + 派生表输出列）。
+        """
+        text = re.sub(r"'[^'\n]*'", lambda m: "'" + " " * (len(m.group(0)) - 2) + "'", self.content)
+        text = re.sub(r"--[^\n]*", lambda m: " " * len(m.group(0)), text)
+
+        stmt_starts = [0] + [m.end() for m in re.finditer(r";", text)]
+        for stmt_start in stmt_starts:
+            stmt_end = len(text)
+            for m in re.finditer(r";", text[stmt_start:]):
+                stmt_end = stmt_start + m.start()
+                break
+            self._check_cross_subquery_in_statement(text, stmt_start, stmt_end)
+
+    def _check_cross_subquery_in_statement(self, text: str, start: int, end: int) -> None:
+        """对单条语句做跨子查询引用列校验（text 已脱敏，位置与原文一致）。"""
+        seg = text[start:end]
+
+        from_pos = self._find_depth0(seg, _RE_FROM_KEYWORD)
+        if from_pos < 0:
+            return
+        sel_m = None
+        for m in re.finditer(r"\bselect\b", seg[:from_pos], re.IGNORECASE):
+            if self._depth_at(seg, m.start()) == 0:
+                sel_m = m
+        if sel_m is None:
+            return
+
+        # 派生表收集（检查 14 同款）：别名 → 输出列集合
+        groups: dict[str, set[str]] = {}
+        for o, c in self._top_level_paren_spans(seg, from_pos):
+            prefix = re.findall(r"([a-zA-Z_]+)\s*$", seg[max(0, o - 12) : o].lower())
+            if not prefix or prefix[0] not in ("from", "join"):
+                continue
+            alias_m = _RE_ALIAS_AFTER_PAREN.match(seg[c + 1 :])
+            if not alias_m:
+                continue
+            cols = self._derived_output_cols(seg[o + 1 : c])
+            if cols:
+                groups[alias_m.group(1).lower()] = cols
+        if not groups:
+            return
+
+        # 扫描区 = 外层 SELECT 列表 + FROM 区（JOIN ON 全在其中）
+        # 到语句尾的 WHERE/ORDER 等也含别名引用——一并扫描，
+        # 跳过嵌套括号内部的引用（那是子查询自己的作用域）
+        scan_start = start + sel_m.end()
+
+        def _scan_refs(s: str, base_offset: int) -> None:
+            for m in _RE_QUALIFIED_IDENT.finditer(s):
+                alias, col = m.group(1).lower(), m.group(2).lower()
+                if alias not in groups:
+                    continue  # 基表别名，列不可知不查
+                if col in groups[alias]:
+                    continue
+                # 嵌套括号内的引用跳过（属于子查询内部作用域）
+                if self._depth_at(s, m.start()) != 0:
+                    continue
+                line_num = self.content.count("\n", 0, base_offset + m.start()) + 1
+                projection = ", ".join(sorted(groups[alias])[:8])
+                self._log(
+                    "ERROR",
+                    f"引用 {alias}.{col} 不在子查询 {alias} 的投影清单内——试跑必报"
+                    f" SemanticException「Column Not Found in Subquery」。"
+                    f"{alias} 实际投影: {projection}"
+                    + (f" 等 {len(groups[alias])} 列" if len(groups[alias]) > 8 else "")
+                    + "；改用投影内列名，或在子查询 SELECT 中补出该列",
+                    line_num,
+                )
+
+        # 扫描到语句尾；嵌套子查询内部（深度>0）的引用在遍历时按深度过滤
+        _scan_refs(seg[sel_m.end() :], scan_start)
 
     @staticmethod
     def _find_depth0(s: str, pattern: re.Pattern[str], start: int = 0) -> int:

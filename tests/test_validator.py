@@ -1055,7 +1055,7 @@ class TestChecksSummary:
         try:
             result = Validator(path).run()
             checks = result["checks"]
-            assert len(checks) == 15
+            assert len(checks) == 16
             assert all(c["error"] == 0 and c["warn"] == 0 and c["info"] == 0 for c in checks), (
                 "干净 SQL 全部检查项应零问题"
             )
@@ -1308,3 +1308,116 @@ class TestScalarSubquery:
             assert any(c["check"] == "SELECT 列表标量子查询" and c["error"] == 1 for c in checks)
         finally:
             path.unlink()
+
+
+class TestCrossSubqueryColumnSubset:
+    """检查 16: 跨子查询引用列 ⊆ 投影列（2026-11-11 提级 P0，同族错误第 3 次复发）。
+
+    外层 JOIN ON / SELECT 引用 `别名.列`，但该列不在被引用子查询的投影
+    清单内 → 平台编译期 SemanticException「Column Not Found in Subquery」。
+    三次实录：第 21 刀 e.persk / 低效表A t1.city_code / CR-011 表1
+    STEP2.5 e.dept_code——全部是试跑才炸、修复环 2 轮修不掉的机械缺陷。
+    判据：只查派生表（静态可知投影）；基表列不可知，不查（试跑兜底）。
+    """
+
+    BAD_SQL = """insert overwrite table dm.t partition (inc_day = '${bizdate}')
+select
+    p1.dept_code,
+    p1.pickup_cnt,
+    p2.pickup_emp_cnt,
+    e.position_name
+from (
+    select dept_code, count(distinct waybill_no) as pickup_cnt
+    from dm.dwd_pickup_di
+    where inc_day = '${bizdate}'
+    group by dept_code
+) p1
+left join (
+    select dept_code, count(distinct emp_code) as pickup_emp_cnt
+    from dm.dwd_pickup_di
+    where inc_day = '${bizdate}'
+    group by dept_code
+) p2
+    on p1.dept_code = p2.dept_code
+left join (
+    select
+        dept_code,
+        positionname,
+        status
+    from dm.dim_emp
+    where inc_day = '${bizdate}'
+) e
+    on p1.dept_code = e.dept_code
+;
+"""
+
+    def _issues(self, sql: str) -> list[dict]:
+        path = _write_sql(sql)
+        try:
+            v = Validator(path)
+            v.run()
+            return [r for r in v.results if r.get("check") == "跨子查询引用列"]
+        finally:
+            path.unlink()
+
+    def test_join_on_referencing_missing_column_flagged(self):
+        """JOIN ON 引用子查询不存在的列（e.persk 形态）→ ERROR 带投影提示。"""
+        sql = self.BAD_SQL.replace("on p1.dept_code = e.dept_code", "on e.persk = p1.dept_code")
+        issues = self._issues(sql)
+        # SELECT 的 e.position_name 同样是真缺陷——两条都报
+        assert len(issues) == 2
+        assert all(i["level"] == "ERROR" for i in issues)
+        persk_issue = next(i for i in issues if "persk" in i["message"])
+        assert "e" in persk_issue["message"], "消息应点名子查询别名"
+        assert "positionname" in persk_issue["message"] or "投影" in persk_issue["message"], (
+            "消息应给出子查询实际投影清单（构造性锚点）"
+        )
+
+    def test_select_referencing_missing_column_flagged(self):
+        """外层 SELECT 引用子查询不存在的列（t1.city_code 形态）→ ERROR。"""
+        issues = self._issues(self.BAD_SQL)
+        assert len(issues) == 1
+        assert issues[0]["level"] == "ERROR"
+        assert "position_name" in issues[0]["message"]
+        assert "positionname" in issues[0]["message"], "给出正确列名（笔误形态的构造性锚点）"
+
+    def test_valid_qualified_columns_not_flagged(self):
+        """全部引用都在投影内 → 零误报。"""
+        sql = self.BAD_SQL.replace("    e.position_name", "    e.positionname")
+        assert self._issues(sql) == []
+
+    def test_base_table_refs_not_flagged(self):
+        """基表引用（非派生表别名）不查——列不可静态得知，试跑兜底。"""
+        sql = """insert overwrite table dm.t partition (inc_day = '${bizdate}')
+select
+    a.order_id,
+    b.cust_level
+from dm.dwd_order_di a
+left join dm.dim_customer_df b
+    on a.cust_code = b.cust_code
+;
+"""
+        assert self._issues(sql) == []
+
+    def test_nested_subquery_projection_respected(self):
+        """子查询内再嵌子查询：取最外层派生表的实际投影。"""
+        sql = """insert overwrite table dm.t partition (inc_day = '${bizdate}')
+select
+    p.pickup_cnt,
+    p.city_name
+from (
+    select
+        dept_code,
+        count(1) as pickup_cnt
+    from (
+        select dept_code, city_name, waybill_no
+        from dm.dwd_pickup_di
+        where inc_day = '${bizdate}'
+    ) base
+    group by dept_code
+) p
+;
+"""
+        issues = self._issues(sql)
+        assert len(issues) == 1
+        assert "city_name" in issues[0]["message"], "内层有 city_name 但派生表 p 没投影 → 仍报"
