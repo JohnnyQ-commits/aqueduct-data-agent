@@ -226,10 +226,13 @@ class TestEvalCommand:
 
 
 class TestThirdEvalCase:
-    def test_manifest_has_three_cases(self):
+    def test_manifest_case_set(self):
+        """评估集扩容 3→7（2026-11-12）：基线三用例必须保留且至少 1 个迭代场景。"""
         cases = load_manifest(_MANIFEST)
-        assert len(cases) == 3
-        assert [c.scenario for c in cases].count("iterative") == 1
+        assert len(cases) >= 3
+        names = {c.name for c in cases}
+        assert {"ecommerce_greenfield", "ecommerce_refund_iterative", "supply_chain_inventory"} <= names
+        assert [c.scenario for c in cases].count("iterative") >= 1
 
     def test_supply_chain_case_wiring(self):
         cases = {c.name: c for c in load_manifest(_MANIFEST)}
