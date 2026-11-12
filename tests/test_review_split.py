@@ -1560,3 +1560,52 @@ class TestConvergenceAwareBudget:
         assert _decide_fix_budget([4, 7], fix_iterations=3, max_rounds=3) == "halt"
         # 未达 max 一律 fix（保持既有语义）
         assert _decide_fix_budget([5], fix_iterations=0, max_rounds=3) == "fix"
+
+
+class TestTrialEnvironmentalTableNotFoundGate:
+    """管道侧：纯 Table not found 改判 Confirm（环境性），不 halt。
+
+    converge-20261112 实录：case 1 唯一存活 Critical 是
+    `Table not found 'dwd_order_info_di'`（demo 表不在租户），平台期
+    halt 后 eval 全灭——与记分卡「纯缺表判环境性 skip」必须同源。
+    混合错误（缺表+语法错）仍 Critical。
+    """
+
+    def _issues(self, errors: list[str]):
+        from src.aqueduct.engine.nodes.review import _trial_run_issues
+
+        state = _make_state() | {"sql_content": _SQL + " group by city having count(1) > 0"}
+        with (
+            patch("src.aqueduct.platform.get_platform_adapter") as mock_adapter,
+            patch("src.aqueduct.tools.registry.get_tool") as mock_tool,
+            patch(
+                "src.aqueduct.engine.nodes.sql._run_trial_selects",
+                return_value={"errors": errors, "passed": 0, "tested": len(errors)},
+            ),
+        ):
+            mock_adapter.return_value.has_capability.return_value = True
+            mock_tool.return_value.execute.return_value.success = True
+            return _trial_run_issues(state)
+
+    def test_all_table_not_found_downgraded_to_confirm(self):
+        issues = self._issues(
+            [
+                "SELECT #1: 提交失败: SemanticException [Error 10001]: "
+                "Line 29:13 Table not found 'dwd_order_info_di'",
+                "SELECT #2: 提交失败: SemanticException [Error 10001]: "
+                "Table not found 'dim_customer_info_df'",
+            ]
+        )
+        assert issues, "环境性缺表仍要进人工确认清单（不能静默）"
+        assert all(i["severity"] == "Confirm" for i in issues)
+        assert "环境" in issues[0]["message"]
+        assert "dwd_order_info_di" in issues[0]["message"]
+
+    def test_mixed_errors_keep_critical(self):
+        issues = self._issues(
+            [
+                "SELECT #1: Table not found 'x'",
+                "SELECT #2: Invalid column reference 'y'",
+            ]
+        )
+        assert any(i["severity"] == "Critical" for i in issues), "混合错误必须保持 Critical"

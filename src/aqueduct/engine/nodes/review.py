@@ -458,10 +458,29 @@ def _trial_run_issues(state: WorkflowState) -> list[dict[str, str]]:
 
     trial = _run_trial_selects(sql_content)
     state["trial_run_result"] = trial  # 更新为当前 SQL 的最新结果
-    issues: list[dict[str, str]] = [
-        {"severity": "Critical", "message": f"[试跑] {err}", "dimension": "试跑"}
-        for err in trial["errors"]
-    ]
+    errors = trial["errors"]
+    # 环境性缺表（converge-20261112 实录）：全部错误都是 Table not found
+    # 时缺陷在平台/租户目录（demo 表未部署），不在 SQL——改判 Confirm 进
+    # 人工确认清单，不触发修复环/不 halt（记分卡同口径判环境性 skip）。
+    # 混合错误（缺表+语法/字段错）仍按 Critical 处理，防掩盖真实缺陷。
+    if errors and all("Table not found" in e for e in errors):
+        tables = sorted({e.split("Table not found", 1)[1].strip().strip("'\"") for e in errors})
+        issues: list[dict[str, str]] = [
+            {
+                "severity": "Confirm",
+                "message": (
+                    "[试跑] 报缺表（环境性：表不在当前平台/租户目录，非 SQL 缺陷）: "
+                    + ", ".join(tables[:5])
+                    + "——请确认表已部署/权限已开通后重跑试跑验证"
+                ),
+                "dimension": "试跑",
+            }
+        ]
+    else:
+        issues = [
+            {"severity": "Critical", "message": f"[试跑] {err}", "dimension": "试跑"}
+            for err in errors
+        ]
     # 第六刀 6b（run 8 实录）：超时是慢查询标注不是 SQL 缺陷——两轮修复环
     # 被同 2 条超时 Critical 卡死终止，而终版 SQL 复跑 3/3 通过。降级
     # Confirm 不触发修复环（口径/耗时人工确认），语法/字段错仍 Critical。
