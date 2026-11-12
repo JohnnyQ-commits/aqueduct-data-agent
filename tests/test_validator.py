@@ -1055,7 +1055,7 @@ class TestChecksSummary:
         try:
             result = Validator(path).run()
             checks = result["checks"]
-            assert len(checks) == 16
+            assert len(checks) == 17
             assert all(c["error"] == 0 and c["warn"] == 0 and c["info"] == 0 for c in checks), (
                 "干净 SQL 全部检查项应零问题"
             )
@@ -1421,3 +1421,48 @@ from (
         issues = self._issues(sql)
         assert len(issues) == 1
         assert "city_name" in issues[0]["message"], "内层有 city_name 但派生表 p 没投影 → 仍报"
+
+
+class TestNonCorrelatedExists:
+    """检查 17: EXISTS 子查询必须关联外层（Hive 硬约束，ERROR）。
+
+    converge-20261112b 实录：`exists (select 1 ...)` 无外层引用，平台报
+    `Invalid SubQuery expression: For Exists/Not Exists operator SubQuery
+    must be Correlated`，修复环 3 轮未消除。确定性拦截 + 构造性锚点。
+    """
+
+    def _issues(self, sql: str):
+        return Validator("", content=sql).run()["issues"]
+
+    def test_uncorrelated_exists_flagged(self):
+        sql = (
+            "select dept_code from dim.dept d\n"
+            "where inc_day = '${bizdate}'\n"
+            "  and exists (select 1 from dim.area a where a.lvl = 1);\n"
+        )
+        issues = self._issues(sql)
+        errs = [i for i in issues if i["level"] == "ERROR"]
+        assert len(errs) == 1
+        assert "关联外层" in errs[0]["message"]
+        assert "exists (select 1 from dim.area a where a.lvl = 1)" in errs[0]["message"]
+
+    def test_correlated_exists_not_flagged(self):
+        sql = (
+            "select dept_code from dim.dept d\n"
+            "where inc_day = '${bizdate}'\n"
+            "  and exists (select 1 from dim.area a where a.dept_code = d.dept_code);\n"
+        )
+        assert [i for i in self._issues(sql) if i["level"] == "ERROR"] == []
+
+    def test_not_exists_uncorrelated_flagged(self):
+        sql = (
+            "select dept_code from dim.dept d\n"
+            "where not exists (select 1 from dim.area a where a.lvl = 1);\n"
+        )
+        errs = [i for i in self._issues(sql) if i["level"] == "ERROR"]
+        assert len(errs) == 1
+
+    def test_registry_includes_check(self):
+        sql = "select dept_code from dim.dept d where exists (select 1 from dim.area a where a.lvl = 1);\n"
+        checks = Validator("", content=sql).run()["checks"]
+        assert any(c["check"] == "EXISTS 子查询关联" and c["error"] == 1 for c in checks)

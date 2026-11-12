@@ -188,6 +188,7 @@ _CHECK_REGISTRY: tuple[tuple[str, str], ...] = (
     ("分区谓词上下界", "check_partition_bound"),
     ("SELECT 列表标量子查询", "check_scalar_subquery"),
     ("跨子查询引用列", "check_cross_subquery_columns"),
+    ("EXISTS 子查询关联", "check_exists_correlated"),
 )
 
 
@@ -199,6 +200,45 @@ def _strip_literals_and_comments(line: str) -> str:
     字符串里的 --（如 'a--b'）已先被替换，不受注释剥离误伤。
     """
     return _RE_LINE_COMMENT.sub("", _RE_STRING_LITERAL.sub("''", line))
+
+
+_RE_EXISTS_KW = re.compile(r"\b(?:not\s+)?exists\s*\(", re.IGNORECASE)
+_RE_FROM_JOIN_ALIAS = re.compile(
+    r"\b(?:from|join)\s+([a-zA-Z_][\w.]*)"
+    r"(?:\s+(?:as\s+)?([a-zA-Z_]\w*))?",
+    re.IGNORECASE,
+)
+_SQL_CLAUSE_WORDS = {
+    "where",
+    "on",
+    "group",
+    "order",
+    "having",
+    "limit",
+    "union",
+    "join",
+    "left",
+    "right",
+    "inner",
+    "full",
+    "cross",
+    "select",
+    "as",
+    "and",
+    "or",
+}
+
+
+def _aliases_in(segment: str) -> set[str]:
+    """提取 from/join 引入的表别名（无别名时用表名末段）。"""
+    aliases: set[str] = set()
+    for m in _RE_FROM_JOIN_ALIAS.finditer(segment):
+        table, alias = m.group(1), m.group(2)
+        if alias and alias.lower() not in _SQL_CLAUSE_WORDS:
+            aliases.add(alias.lower())
+        else:
+            aliases.add(table.rsplit(".", 1)[-1].lower())
+    return aliases
 
 
 class Validator:
@@ -835,6 +875,63 @@ class Validator:
             if simple and simple.group(1).lower() not in _AMB_SKIP_WORDS:
                 cols.add(simple.group(1).lower())
         return cols
+
+    def check_exists_correlated(self) -> None:
+        """检查 17: EXISTS 子查询必须关联外层（Hive 硬约束，ERROR）。
+
+        converge-20261112b 实录：`exists (select 1 from t where t.lvl=1)`
+        无外层引用 → 平台 `Invalid SubQuery expression: For Exists/Not Exists
+        operator SubQuery must be Correlated`，修复环 3 轮未消除。
+        判定：子查询体内未出现任何外层别名的限定引用（alias.）即判未关联；
+        外层无别名（无从比对）时跳过，零误报优先。
+        """
+        text = re.sub(r"'[^'\n]*'", lambda m: "'" + " " * (len(m.group(0)) - 2) + "'", self.content)
+        text = re.sub(r"--[^\n]*", lambda m: " " * len(m.group(0)), text)
+
+        stmt_starts = [0] + [m.end() for m in re.finditer(r";", text)]
+        for stmt_start in stmt_starts:
+            stmt_end = len(text)
+            for m in re.finditer(r";", text[stmt_start:]):
+                stmt_end = stmt_start + m.start()
+                break
+            self._check_exists_in_statement(text[stmt_start:stmt_end], stmt_start)
+
+    def _check_exists_in_statement(self, seg: str, base_offset: int) -> None:
+        all_aliases = _aliases_in(seg)
+        if not all_aliases:
+            return  # 无别名可比对：跳过（零误报优先）
+        for m in _RE_EXISTS_KW.finditer(seg):
+            open_idx = m.end() - 1
+            depth = 0
+            close = -1
+            for i in range(open_idx, len(seg)):
+                if seg[i] == "(":
+                    depth += 1
+                elif seg[i] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close = i
+                        break
+            if close < 0:
+                continue
+            inner = seg[open_idx + 1 : close]
+            outer = all_aliases - _aliases_in(inner)
+            if not outer:
+                continue
+            if any(re.search(rf"\b{re.escape(a)}\s*\.", inner, re.IGNORECASE) for a in outer):
+                continue
+            snippet = " ".join(seg[m.start() : close + 1].split())
+            if len(snippet) > 140:
+                snippet = snippet[:140] + "…"
+            line_num = self.content.count("\n", 0, base_offset + m.start()) + 1
+            self._log(
+                "ERROR",
+                "EXISTS 子查询未关联外层——平台 Hive 硬约束「For Exists/Not Exists "
+                "operator SubQuery must be Correlated」，试跑必报 Invalid SubQuery "
+                "expression。在子查询 WHERE 中补外层关联条件（如 a.x = d.x），"
+                f"或改用 IN/JOIN。锚点：{snippet}",
+                line_num,
+            )
 
     def run(self) -> dict[str, Any]:
         """执行全部校验，返回结构化报告。
