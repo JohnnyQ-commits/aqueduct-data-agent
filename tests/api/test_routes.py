@@ -222,3 +222,28 @@ def test_logs_tail_returns_last_lines(client, fresh_registry, tmp_path):
 
     resp404 = client.get("/api/runs/不存在的运行/logs")
     assert resp404.status_code == 404
+
+
+def test_current_running_has_null_result(client, fresh_registry):
+    """运行中 / 等待确认：result 必须为 null，前端据此渲染 checklist。
+
+    2026-11-16 实录：current 端点无条件返回合成 RunResult（"任务线程已退出"），
+    前端 `live && !live.result` 永远为假 → step checklist 不显示，且运行中
+    误报"线程已退出"错误横幅。
+    """
+    r = fresh_registry
+    _start(r)
+    r.session._alive = True
+    body = client.get("/api/runs/current").json()
+    assert body["status"] == "running"
+    assert body["result"] is None
+
+
+def test_current_waiting_confirm_has_null_result(client, fresh_registry):
+    r = fresh_registry
+    _start(r)
+    r.session.pending_confirm = FakeConfirm(questions=["Q1"])
+    body = client.get("/api/runs/current").json()
+    assert body["status"] == "waiting_confirm"
+    assert body["result"] is None
+    assert body["confirm"]["questions"] == ["Q1"]

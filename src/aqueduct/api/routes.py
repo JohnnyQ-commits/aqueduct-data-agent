@@ -117,11 +117,16 @@ def current_run() -> CurrentRun:
             summary=sess.pending_confirm.summary,
             questions=list(sess.pending_confirm.questions),
         )
-    result = RunResult(**_result_payload(sess))
+    # 运行中/等待确认：result 必须为 null——它是前端判断「是否终态」的唯一
+    # 信号（checklist/stepper 只在未终态渲染）。_result_payload 的合成错误
+    # 只属于「worker 死未落终态」的 failed 兜底（2026-11-16 实录：无条件
+    # 合成让运行中页面永远显示「线程已退出」且 checklist 永不出现）。
+    status = _status_of(sess)
+    result = RunResult(**_result_payload(sess)) if status in ("done", "failed", "halted") else None
     return CurrentRun(
         exists=True,
         name=r.run_name,
-        status=_status_of(sess),
+        status=status,
         idx=sess.current_idx,
         duration_seconds=duration,
         requirement=r.requirement_text,
