@@ -262,3 +262,24 @@ def test_list_live_run_derives_artifacts_from_disk(client, fresh_registry, tmp_p
     live = next(i for i in client.get("/api/runs").json() if i["current"])
     assert live["artifacts"] == ["Phase1-需求理解摘要.md", "Phase2-设计方案.md"]
     assert live["artifact_count"] == 2
+
+
+def test_list_live_run_derives_durations(client, fresh_registry, tmp_path):
+    """live 条目同样带耗时/阶段耗时（从盘上 task log 推导）——步骤条时长显示。
+
+    2026-11-16 实录：scan_run_dirs 有 duration/phase_durations，但 live
+    条目分支没带这两个字段 → 运行详情页步骤条时长恒为空。
+    """
+    r = fresh_registry
+    name = _start(r)
+    run_dir = tmp_path / name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "task.2026-11-16.log").write_text(
+        "2026-11-16 14:57:34 [INFO] x: [task=t, phase=1] start\n"
+        "2026-11-16 14:58:40 [INFO] x: [task=t, phase=1] done\n",
+        encoding="utf-8",
+    )
+
+    live = next(i for i in client.get("/api/runs").json() if i["current"])
+    assert live["duration_seconds"] == 66.0
+    assert live["phase_durations"] == {"1": 66.0}
