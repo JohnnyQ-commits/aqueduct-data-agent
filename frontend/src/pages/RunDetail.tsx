@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
+import { buildChecklist } from "../lib/checklist";
 import Badge from "../components/Badge";
 import LogBox from "../components/LogBox";
 import MarkdownView from "../components/MarkdownView";
@@ -66,7 +67,6 @@ export default function RunDetail() {
   // 历史（或刷新后无内存会话）：交付物/状态来自 /api/runs 列表
   const [history, setHistory] = useState<RunSummary | null>(null);
   useEffect(() => {
-    if (live) return;
     api.listRuns()
       .then((rs) => setHistory(rs.find((r) => r.name === decoded) ?? null))
       .catch(() => setHistory(null));
@@ -80,6 +80,7 @@ export default function RunDetail() {
   const artifacts = live?.result?.artifacts ?? history?.artifacts ?? [];
   const duration = live?.duration_seconds ?? history?.duration_seconds ?? null;
   const result = live?.result ?? null;
+  const listArtifacts = history?.artifacts ?? [];
 
   const open = async (file: string) => {
     setSelected(file);
@@ -123,11 +124,37 @@ export default function RunDetail() {
             status={status}
             durations={toStepperDurations(history?.phase_durations)}
           />
+          {live && !live.result && (
+            <ul className="checklist">
+              {buildChecklist(live.idx, live.status, listArtifacts).map((it) => (
+                <li key={it.n} className={`chk ${it.state}`}>
+                  <span className="chk-icon">
+                    {it.state === "done" ? "✅" : it.state === "active" ? "🔄" : it.state === "error" ? "❌" : "○"}
+                  </span>
+                  <span className="chk-name">
+                    Phase {it.n} · {it.name}
+                  </span>
+                  {it.artifacts.length > 0 && (
+                    <span className="chk-ev" title={it.artifacts.join("、")}>
+                      📄 {it.artifacts.length} 个验证产物
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
           <LogBox name={decoded} live={live?.status === "running"} height={10} />
         </div>
       )}
 
-      {live?.status === "waiting_confirm" && live.confirm && <QACard info={live.confirm} />}
+      {live?.status === "waiting_confirm" && live.confirm && (
+        <>
+          <div className="banner warn" style={{ marginBottom: 12 }}>
+            ⏸ 当前卡在 <b>Phase {live.idx}</b> · 需要你确认后继续
+          </div>
+          <QACard info={live.confirm} />
+        </>
+      )}
 
       {result && (result.errors.length > 0 || result.halted) && (
         <div className="banner err" style={{ marginBottom: 16 }}>

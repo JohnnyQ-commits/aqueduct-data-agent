@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import Badge from "../components/Badge";
+import { microProgress } from "../lib/checklist";
 import type { RunSummary } from "../types";
 
 /** 耗时格式：6m42s / 38s / —。 */
@@ -47,9 +48,24 @@ export default function RunList() {
                   {r.digest && <div className="rreq">{r.digest}</div>}
                 </div>
                 <div><Badge status={r.status} /></div>
+                <div className="dots" title={`进度 ${microProgress(r.artifacts, r.status)}/7`}>
+                  {Array.from({ length: 7 }).map((_, i) => (
+                    <span
+                      key={i}
+                      className={`dot${i < microProgress(r.artifacts, r.status) ? " on" : ""}`}
+                    />
+                  ))}
+                </div>
                 <div className="rmeta">{fmtTime(r.created_at)}</div>
                 <div className="rmeta">{fmtDuration(r.duration_seconds)}</div>
-                <div className="rmeta">{r.artifact_count} 个交付物</div>
+                <div className="rmeta">
+                  <span className="dots" title={`进度 ${microProgress(r.artifacts ?? [], r.status)}/7`}>
+                    {Array.from({ length: 7 }).map((_, i) => (
+                      <span key={i} className={`dot${i < microProgress(r.artifacts ?? [], r.status) ? " on" : ""}`} />
+                    ))}
+                  </span>
+                  <span style={{ marginLeft: 8 }}>{r.artifact_count} 个交付物</span>
+                </div>
                 <div className="rarrow">›</div>
               </Link>
             ))}

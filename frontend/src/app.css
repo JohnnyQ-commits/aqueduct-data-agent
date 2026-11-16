@@ -101,7 +101,7 @@ pre.code { background: var(--panel); border: 1px solid var(--border); border-rad
 .list-head .sub { color: var(--text-dim); font-size: 12px; }
 
 .run-list { width: 100%; }
-.run-row { display: grid; grid-template-columns: minmax(0, 1fr) 110px 150px 130px 120px 24px;
+.run-row { display: grid; grid-template-columns: minmax(0, 1fr) 110px 86px 150px 130px 120px 24px;
   align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border);
   cursor: pointer; color: inherit; text-decoration: none; }
 .run-row:last-of-type { border-bottom: none; }
@@ -146,3 +146,32 @@ details.req-src summary:hover { color: var(--text); }
 .lvl-btn { background: var(--panel-2); border: 1px solid var(--border); color: var(--text-dim);
   border-radius: 6px; font-size: 11px; padding: 4px 10px; cursor: pointer; }
 .lvl-btn.active { color: var(--accent); border-color: var(--accent); }
+
+/* step checklist（运行中态首屏，证据可悬浮） */
+.checklist { list-style: none; margin: 0 16px 12px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.chk { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 6px; font-size: 13px; color: var(--text-dim); }
+.chk.done { color: var(--text); }
+.chk.active { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); font-weight: 600; }
+.chk.error { background: color-mix(in srgb, var(--err) 10%, transparent); color: var(--err); font-weight: 600; }
+.chk-icon { width: 18px; text-align: center; }
+.chk-ev { margin-left: auto; font-size: 11px; color: var(--text-dim); cursor: help; }
+
+/* 列表页微型进度点条 N/7 */
+.dots { display: flex; gap: 3px; align-items: center; }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border); display: inline-block; }
+.dot.on { background: var(--ok); }
+
+/* 运行中 step checklist（状态图标 + 验证产物证据） */
+.checklist { list-style: none; margin: 4px 8px 10px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.chk { display: flex; align-items: center; gap: 10px; padding: 5px 10px; border-radius: 6px; font-size: 13px; color: var(--text-dim); }
+.chk.done { color: var(--ok); }
+.chk.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); font-weight: 600; }
+.chk.error { color: var(--err); background: color-mix(in srgb, var(--err) 8%, transparent); }
+.chk-icon { width: 18px; text-align: center; flex-shrink: 0; }
+.chk-ev { margin-left: auto; font-size: 11px; color: var(--text-dim); cursor: help;
+  border: 1px dashed var(--border); border-radius: 10px; padding: 0 8px; }
+
+/* 运行列表微型进度点条 */
+.dots { display: inline-flex; gap: 3px; align-items: center; }
+.dots .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border); }
+.dots .dot.on { background: var(--accent); }
