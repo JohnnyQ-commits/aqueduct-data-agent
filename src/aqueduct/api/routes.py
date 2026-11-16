@@ -75,6 +75,19 @@ def list_runs() -> list[RunSummary]:
     sess = r.session
     if sess is not None:
         artifacts = [Path(a).name for a in sess.result.artifacts] if sess.result else []
+        if not artifacts:
+            # 运行中：终态 result 未到，产物清单从盘上实时派生（Phase 文件
+            # 边跑边写）——checklist 的「验证产物」证据来源（2026-11-16 实录：
+            # 只读 result 时运行中证据恒为空）。
+            run_dir = reg.get_output_dir() / r.run_name
+            if run_dir.is_dir():
+                artifacts = sorted(
+                    f.name
+                    for f in run_dir.iterdir()
+                    if f.is_file()
+                    and not f.name.startswith("task.")
+                    and f.name != ".pipeline_manifest.json"
+                )
         live = RunSummary(
             name=r.run_name,
             status=_status_of(sess),

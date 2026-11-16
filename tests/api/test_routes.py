@@ -247,3 +247,18 @@ def test_current_waiting_confirm_has_null_result(client, fresh_registry):
     assert body["status"] == "waiting_confirm"
     assert body["result"] is None
     assert body["confirm"]["questions"] == ["Q1"]
+
+
+def test_list_live_run_derives_artifacts_from_disk(client, fresh_registry, tmp_path):
+    """运行中条目的产物清单从盘上实时派生——checklist 证据来源。"""
+    r = fresh_registry
+    name = _start(r)
+    run_dir = tmp_path / name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "Phase1-需求理解摘要.md").write_text("x", encoding="utf-8")
+    (run_dir / "Phase2-设计方案.md").write_text("x", encoding="utf-8")
+    (run_dir / "task.2026-11-16.log").write_text("log", encoding="utf-8")
+
+    live = next(i for i in client.get("/api/runs").json() if i["current"])
+    assert live["artifacts"] == ["Phase1-需求理解摘要.md", "Phase2-设计方案.md"]
+    assert live["artifact_count"] == 2

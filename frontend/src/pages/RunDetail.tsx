@@ -105,7 +105,7 @@ export default function RunDetail() {
       </div>
 
       {live && (
-        <details className="req-src" open>
+        <details className="req-src">
           <summary>需求原文（点击展开查看，运行中不可修改）</summary>
           <div className="req-src-body">
             <MarkdownView text={live.requirement} />
