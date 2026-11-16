@@ -48,14 +48,6 @@ export default function RunList() {
                   {r.digest && <div className="rreq">{r.digest}</div>}
                 </div>
                 <div><Badge status={r.status} /></div>
-                <div className="dots" title={`进度 ${microProgress(r.artifacts, r.status)}/7`}>
-                  {Array.from({ length: 7 }).map((_, i) => (
-                    <span
-                      key={i}
-                      className={`dot${i < microProgress(r.artifacts, r.status) ? " on" : ""}`}
-                    />
-                  ))}
-                </div>
                 <div className="rmeta">{fmtTime(r.created_at)}</div>
                 <div className="rmeta">{fmtDuration(r.duration_seconds)}</div>
                 <div className="rmeta">
