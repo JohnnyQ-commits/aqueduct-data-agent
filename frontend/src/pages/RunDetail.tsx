@@ -67,9 +67,25 @@ export default function RunDetail() {
   // 历史（或刷新后无内存会话）：交付物/状态来自 /api/runs 列表
   const [history, setHistory] = useState<RunSummary | null>(null);
   useEffect(() => {
-    api.listRuns()
-      .then((rs) => setHistory(rs.find((r) => r.name === decoded) ?? null))
-      .catch(() => setHistory(null));
+    let cancelled = false;
+    const tick = () =>
+      api
+        .listRuns()
+        .then((rs) => {
+          if (cancelled) return;
+          const found = rs.find((r) => r.name === decoded);
+          if (found) setHistory(found);
+        })
+        .catch(() => {});
+    void tick();
+    // 运行中产物边跑边写：3s 刷新一次列表，checklist 的「验证产物」证据
+    // 才能随阶段推进出现（2026-11-16 实录：只拉一次 → 证据恒为空）
+    if (!live) return;
+    const timer = setInterval(tick, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [decoded, live]);
 
   const [tab, setTab] = useState<Tab>("artifacts");
