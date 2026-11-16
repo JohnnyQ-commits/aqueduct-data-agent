@@ -20,7 +20,7 @@ export default function Stepper({
     <div className="stepper">
       {PHASES.map((label, i) => {
         const n = i + 1;
-        const failed = status === "failed" && n === idx;
+        const failed = (status === "failed" || status === "halted") && n === idx;
         const done = n < idx || status === "done" || status === "completed";
         const active = n === idx && !failed && status !== "done" && status !== "completed";
         const icon = failed ? "✕" : active ? "⏸" : done ? "✓" : String(n);

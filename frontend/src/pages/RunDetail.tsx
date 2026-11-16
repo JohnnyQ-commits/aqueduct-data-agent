@@ -140,9 +140,13 @@ export default function RunDetail() {
             status={status}
             durations={toStepperDurations(history?.phase_durations)}
           />
-          {live && !live.result && (
+          {(live || history) && (
             <ul className="checklist">
-              {buildChecklist(live.idx, live.status, listArtifacts).map((it) => (
+              {buildChecklist(
+                live?.idx ?? phaseIdxFromArtifacts(listArtifacts, status),
+                status,
+                listArtifacts,
+              ).map((it) => (
                 <li key={it.n} className={`chk ${it.state}`}>
                   <span className="chk-icon">
                     {it.state === "done" ? "✅" : it.state === "active" ? "🔄" : it.state === "error" ? "❌" : "○"}
