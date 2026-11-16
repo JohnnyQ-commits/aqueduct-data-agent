@@ -83,11 +83,13 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 "Seg
   border-radius: var(--radius); padding: 12px 16px; }
 
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); }
-.tab { padding: 8px 16px; cursor: pointer; color: var(--text-dim); border: none; background: none; }
+.tab { padding: 8px 18px; cursor: pointer; color: var(--text-dim); border: none; background: none;
+  font-size: 14px; font-weight: 600; }
 .tab.active { color: var(--accent); border-bottom: 2px solid var(--accent); }
 
-pre.code { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 12px; overflow: auto; font-size: 13px; }
+pre.code { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 16px; overflow: auto; font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 14px; line-height: 1.8; color: var(--text); }
 
 @media (max-width: 900px) {
   .sidebar { width: 60px; padding: 16px 8px; }
@@ -179,3 +181,22 @@ details.req-src summary:hover { color: var(--text); }
 .dots { display: inline-flex; gap: 3px; align-items: center; }
 .dots .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border); }
 .dots .dot.on { background: var(--accent); }
+
+/* 交付物 md 阅读视图（参考内部蓝本样式）：表格边框 + 紧凑布局 + mermaid 自适应 */
+.md-view { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 18px 24px; max-height: 70vh; overflow-y: auto; line-height: 1.8; font-size: 14px; }
+.md-view table { border-collapse: collapse; width: auto; max-width: 100%; margin: 10px 0;
+  font-size: 13px; }
+.md-view th, .md-view td { border: 1px solid var(--border); padding: 6px 12px; text-align: left;
+  vertical-align: top; }
+.md-view th { background: var(--panel-2); font-weight: 600; white-space: nowrap; }
+.md-view code { font-family: inherit; font-size: inherit; background: none; border: none;
+  padding: 0; color: var(--text); }
+.md-view h1 { font-size: 20px; margin: 4px 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.md-view h2 { font-size: 16px; margin: 20px 0 8px; color: var(--accent); }
+.md-view h3 { font-size: 14px; margin: 14px 0 6px; }
+.md-view .mermaid { background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 12px; margin: 10px 0; overflow-x: auto; text-align: center; }
+.md-view .mermaid svg { max-width: 100%; height: auto; }
+.md-view pre { background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+  padding: 10px 14px; overflow-x: auto; font-size: 12px; }

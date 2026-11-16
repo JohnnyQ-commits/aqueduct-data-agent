@@ -14,6 +14,17 @@ import LineageView from "./LineageView";
 
 type Tab = "artifacts" | "lineage" | "report";
 
+/** 主题观察：body.light 切换时递增 key，强制 md 视图重渲染（mermaid 按主题重画）。 */
+function useThemeKey() {
+  const [key, setKey] = useState(0);
+  useEffect(() => {
+    const ob = new MutationObserver(() => setKey((k) => k + 1));
+    ob.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    return () => ob.disconnect();
+  }, []);
+  return key;
+}
+
 function fmtDuration(sec: number | null | undefined): string {
   if (sec == null) return "—";
   const m = Math.floor(sec / 60);
@@ -94,6 +105,7 @@ export default function RunDetail() {
   const [view, setView] = useState<"read" | "edit">("read");
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
+  const themeKey = useThemeKey();
 
   const status = live?.status ?? history?.status ?? "idle";
   const artifacts = live?.result?.artifacts ?? history?.artifacts ?? [];
@@ -287,7 +299,7 @@ export default function RunDetail() {
                     }}
                   />
                 ) : (
-                  <div className="card md-view">
+                  <div className="md-view" key={themeKey}>
                     <MarkdownView text={content} />
                   </div>
                 )}
