@@ -16,7 +16,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from . import registry as reg
@@ -239,6 +239,20 @@ def read_logs(name: str, tail: int = 200) -> LogTail:
     with logs[-1].open(encoding="utf-8", errors="replace") as f:
         lines = list(deque(f, maxlen=tail))
     return LogTail(lines=[ln.rstrip("\n") for ln in lines])
+
+
+@router.put("/runs/{name}/artifacts/{file_path:path}")
+async def write_artifact(name: str, file_path: str, request: Request) -> dict:
+    """可编辑保存（交付物编辑版）：仅限 run 目录内的既有文件，防穿越。"""
+    run_dir = _safe_run_dir(name)
+    target = (run_dir / file_path).resolve()
+    if not target.is_relative_to(run_dir) or not target.is_file():
+        raise HTTPException(404, "artifact not found")
+    content = await request.body()
+    if not content:
+        raise HTTPException(422, "内容为空，拒绝覆盖")
+    target.write_bytes(content)
+    return {"saved": True, "bytes": len(content)}
 
 
 @router.get("/runs/{name}/lineage", response_model=LineagePayload)

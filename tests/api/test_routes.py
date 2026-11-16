@@ -283,3 +283,30 @@ def test_list_live_run_derives_durations(client, fresh_registry, tmp_path):
     live = next(i for i in client.get("/api/runs").json() if i["current"])
     assert live["duration_seconds"] == 66.0
     assert live["phase_durations"] == {"1": 66.0}
+
+
+def test_artifact_put_updates_file(client, fresh_registry, tmp_path):
+    """可编辑保存：PUT 交付物（限 run 目录内，防穿越）。"""
+    r = fresh_registry
+    name = _start(r)
+    run_dir = tmp_path / name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "Phase1-需求理解摘要.md").write_text("旧内容", encoding="utf-8")
+
+    resp = client.put(
+        f"/api/runs/{name}/artifacts/Phase1-需求理解摘要.md",
+        content="# 新内容".encode(),
+        headers={"Content-Type": "text/markdown"},
+    )
+    assert resp.status_code == 200
+    assert (run_dir / "Phase1-需求理解摘要.md").read_text(encoding="utf-8") == "# 新内容"
+
+    # 防穿越：路径含 .. 规范化后逃出 run 目录 → 404（测试客户端会拒绝
+    # 含 .. 的原始路径，故直接对 _safe_run_dir 层断言）
+    from fastapi import HTTPException
+
+    from aqueduct.api.routes import _safe_run_dir
+
+    with pytest.raises(HTTPException) as exc:
+        _safe_run_dir("../outside")
+    assert exc.value.status_code == 404
