@@ -184,12 +184,34 @@ details.req-src summary:hover { color: var(--text); }
 
 /* 交付物 md 阅读视图（参考内部蓝本样式）：表格边框 + 紧凑布局 + mermaid 自适应 */
 .md-view { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 18px 24px; max-height: 70vh; overflow-y: auto; line-height: 1.8; font-size: 14px; }
-.md-view table { border-collapse: collapse; width: auto; max-width: 100%; margin: 10px 0;
-  font-size: 13px; }
-.md-view th, .md-view td { border: 1px solid var(--border); padding: 6px 12px; text-align: left;
-  vertical-align: top; }
+  padding: 20px 28px; max-height: 70vh; overflow-y: auto; line-height: 1.85; font-size: 14px; }
+
+/* 标题层级：与正文左对齐（无缩进）、节奏统一 */
+.md-view h1, .md-view h2, .md-view h3, .md-view h4, .md-view p, .md-view ul, .md-view ol,
+.md-view table, .md-view pre, .md-view .mermaid, .md-view blockquote { margin-left: 0;
+  margin-right: 0; }
+.md-view h1 { font-size: 21px; margin: 6px 0 16px; padding-bottom: 12px;
+  border-bottom: 1px solid var(--border); line-height: 1.5; }
+.md-view h2 { font-size: 17px; margin: 26px 0 10px; color: var(--accent); line-height: 1.5;
+  padding-bottom: 6px; border-bottom: 1px dashed var(--border); }
+.md-view h3 { font-size: 15px; margin: 18px 0 8px; line-height: 1.5; }
+.md-view h4 { font-size: 14px; margin: 14px 0 6px; }
+.md-view p { margin: 8px 0; text-align: justify; }
+.md-view ul, .md-view ol { margin: 8px 0; padding-left: 24px; }
+.md-view li { margin: 4px 0; }
+.md-view li > p { margin: 2px 0; }
+.md-view blockquote { border-left: 3px solid var(--accent); background: var(--panel-2);
+  margin: 10px 0; padding: 8px 16px; color: var(--text-dim); border-radius: 0 6px 6px 0; }
+.md-view hr { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
+
+/* 表格全宽自适应：占满视图宽度，列宽按内容比例分配；行斑马纹 */
+.md-view table { border-collapse: collapse; width: 100%; table-layout: auto; margin: 12px 0;
+  font-size: 13.5px; }
+.md-view th, .md-view td { border: 1px solid var(--border); padding: 8px 14px; text-align: left;
+  vertical-align: top; word-break: break-word; }
 .md-view th { background: var(--panel-2); font-weight: 600; white-space: nowrap; }
+.md-view tbody tr:nth-child(even) { background: color-mix(in srgb, var(--panel-2) 45%, transparent); }
+.md-view tbody tr:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .md-view code { font-family: inherit; font-size: inherit; background: none; border: none;
   padding: 0; color: var(--text); }
 .md-view h1 { font-size: 20px; margin: 4px 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
