@@ -91,6 +91,9 @@ export default function RunDetail() {
   const [tab, setTab] = useState<Tab>("artifacts");
   const [selected, setSelected] = useState("");
   const [content, setContent] = useState<string | null>(null);
+  const [view, setView] = useState<"read" | "edit">("read");
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const status = live?.status ?? history?.status ?? "idle";
   const artifacts = live?.result?.artifacts ?? history?.artifacts ?? [];
@@ -101,10 +104,27 @@ export default function RunDetail() {
   const open = async (file: string) => {
     setSelected(file);
     setContent(null);
+    setView("read");
     try {
       setContent(await api.artifact(decoded, file));
     } catch (err) {
       setContent(`文件加载失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const isMd = (f: string) => f.toLowerCase().endsWith(".md");
+
+  const save = async () => {
+    if (!selected) return;
+    setSaving(true);
+    try {
+      await api.saveArtifact(decoded, selected, draft);
+      setContent(draft);
+      setView("read");
+    } catch (err) {
+      setContent(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -208,7 +228,7 @@ export default function RunDetail() {
           </div>
           {tab === "artifacts" && (
             <div style={{ display: "flex", gap: 16, padding: 16 }}>
-              <ul style={{ minWidth: 280, paddingLeft: 16, margin: 0 }}>
+              <ul className="artifact-list" style={{ minWidth: 280, paddingLeft: 16, margin: 0 }}>
                 {artifacts.map((f) => (
                   <li key={f} style={{ padding: "4px 0" }}>
                     <a
@@ -217,14 +237,61 @@ export default function RunDetail() {
                         e.preventDefault();
                         void open(f);
                       }}
-                      style={{ color: selected === f ? "var(--accent)" : undefined, fontWeight: selected === f ? 600 : 400 }}
+                      style={{
+                        color: selected === f ? "var(--accent)" : "var(--text)",
+                        fontWeight: 600,
+                      }}
                     >
                       {f}
                     </a>
                   </li>
                 ))}
               </ul>
-              <pre className="code" style={{ flex: 1 }}>{content ?? "点击左侧文件预览"}</pre>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                {content !== null && isMd(selected) && (
+                  <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+                    {(["read", "edit"] as const).map((m) => (
+                      <button
+                        key={m}
+                        className={`tab${view === m ? " active" : ""}`}
+                        onClick={() => {
+                          setView(m);
+                          if (m === "edit") setDraft(content);
+                        }}
+                      >
+                        {m === "read" ? "📖 阅读" : "✏️ 编辑"}
+                      </button>
+                    ))}
+                    {view === "edit" && (
+                      <button className="btn primary" disabled={saving} onClick={save} style={{ marginLeft: "auto" }}>
+                        {saving ? "保存中…" : "💾 保存"}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {content === null ? (
+                  <pre className="code">点击左侧文件预览</pre>
+                ) : !isMd(selected) ? (
+                  <pre className="code">{content}</pre>
+                ) : view === "edit" ? (
+                  <textarea
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    spellCheck={false}
+                    style={{
+                      width: "100%", minHeight: "56vh", background: "var(--bg)",
+                      border: "1px solid var(--border)", borderRadius: "var(--radius)",
+                      color: "var(--text)", padding: 14, outline: "none",
+                      fontFamily: "Consolas, monospace", fontSize: 13, lineHeight: 1.7,
+                      resize: "vertical",
+                    }}
+                  />
+                ) : (
+                  <div className="card md-view">
+                    <MarkdownView text={content} />
+                  </div>
+                )}
+              </div>
             </div>
           )}
           {tab === "lineage" && <LineageView name={decoded} />}

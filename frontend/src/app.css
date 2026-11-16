@@ -25,6 +25,10 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 "Seg
 .badge.err { color: var(--err); border-color: var(--err); }
 .badge.muted { color: var(--text-dim); }
 
+/* 交付物文件清单：亮色加粗（深色主题下蓝链接偏暗不搭，统一主题文本色+加粗） */
+.artifact-list a, .run-detail-artifacts a { font-weight: 600; }
+
+
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
 .btn { padding: 6px 14px; border-radius: var(--radius); border: 1px solid var(--border);
   background: var(--panel-2); color: var(--text); cursor: pointer; }

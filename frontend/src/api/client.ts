@@ -29,6 +29,21 @@ export const api = {
     fetch(`/api/runs/${encodeURIComponent(name)}/logs?tail=${tail}`).then((r) =>
       j<LogTail>(r),
     ),
+  saveArtifact: (name: string, file: string, content: string) =>
+    fetch(
+      `/api/runs/${encodeURIComponent(name)}/artifacts/${file
+        .split("/")
+        .map(encodeURIComponent)
+        .join("/")}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "text/markdown" },
+        body: content,
+      },
+    ).then((r) => {
+      if (!r.ok) throw new Error(`保存失败 HTTP ${r.status}`);
+      return true;
+    }),
   artifact: (name: string, file: string) =>
     fetch(
       `/api/runs/${encodeURIComponent(name)}/artifacts/${file
