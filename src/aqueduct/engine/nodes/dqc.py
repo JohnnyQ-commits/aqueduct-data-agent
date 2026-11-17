@@ -732,14 +732,17 @@ def _dqc_file_header(state: WorkflowState, dqc_sql: str) -> str:
     cases = _parse_dqc_sql(dqc_sql)
     cats = "、".join(sorted({_split_case_name(tc["name"])[0] for tc in cases}))
     target = state.get("target_table", "") or "见 Phase3-表结构.sql"
+    # 短横线横幅（skill 蓝本形态，2026-11-16 用户实录：= 长横幅视觉太重，
+    # 用例块与 SQL 粘连难区分；横幅行不含 `[`，_parse_dqc_sql 拆分不受影响）
+    dash = "-- " + "-" * 76
     lines = [
-        "-- ============================================================",
+        dash,
         "-- Aqueduct Phase 5 · DQC 数据质量测试用例",
         f"-- 目标表: {target}",
         f"-- 用例数: {len(cases)}（类别: {cats or '未解析'}）",
         "-- 调度参数: ${bizdate} 为业务日期 T-1，接入调度时按平台实际命名替换",
         "-- 执行说明: 用例语义与接入方式见 Phase5-质量仪表盘.md",
-        "-- ============================================================",
+        dash,
         "",
     ]
     return "\n".join(lines) + dqc_sql

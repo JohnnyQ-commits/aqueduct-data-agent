@@ -157,7 +157,7 @@ class TestDqcFileHeader:
     def test_header_contains_target_and_counts(self):
         state = {"target_table": "dm.t_summary"}
         header = _dqc_file_header(state, DQC_SQL)
-        assert header.startswith("-- ==")
+        assert header.startswith("-- -")
         assert "dm.t_summary" in header
         assert "用例数: 2" in header
         assert "唯一性" in header and "业务反证" in header
@@ -189,7 +189,7 @@ class TestDqcFileHeader:
         ):
             node_dqc(state)
         saved = (tmp_path / "out" / "Phase5-数据质量测试.sql").read_text(encoding="utf-8")
-        assert saved.startswith("-- ==")
+        assert saved.startswith("-- -")
         assert "dm.t_summary" in saved
         assert "-- [唯一性-分区唯一]" in saved, "用例本体保留"
 
@@ -216,3 +216,25 @@ class TestReportDisplayName:
         state = {"metadata": {"requirement_name": "my_req"}, "artifacts": [], "errors": []}
         report = _generate_delivery_report(state)
         assert report.split("\n", 1)[0].startswith("# my_req")
+
+
+class TestDqcCommentBanners:
+    """DQC SQL 用注释横幅区隔：文件头/每个用例块用 `-- ---` 短横线包裹。
+
+    2026-11-16 用户实录：纯 `-- [分类-名称] ...` 注释块与 SQL 粘连，
+    视觉难区分；skill 蓝本形态是每个用例上下各一条 `-- ---` 分隔线。
+    """
+
+    def test_header_uses_dash_banner(self):
+        state = {"target_table": "dm_x.dws_t"}
+        header = _dqc_file_header(state, "-- [唯一性-主键] x")
+        assert "-- ------" in header or "-- ---" in header, "文件头用短横线横幅"
+        assert header.count("-- -== ") == 0, "放弃 = 长横幅（与 skill 蓝本统一）"
+
+    def test_header_still_no_bracket_lines(self):
+        """横幅行不含 `[`——_parse_dqc_sql 按 `-- [` 拆分，解析契约不破坏。"""
+        state = {"target_table": "dm_x.dws_t"}
+        header = _dqc_file_header(state, "-- [唯一性-主键] x")
+        for line in header.split("\n")[:-1]:  # 最后一行是原 dqc_sql 首行
+            if line.startswith("--"):
+                assert "[" not in line, f"头部注释行不得含 [: {line}"
