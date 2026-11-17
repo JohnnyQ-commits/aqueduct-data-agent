@@ -207,9 +207,10 @@ details.req-src summary:hover { color: var(--text); }
 /* 表格全宽自适应：占满视图宽度，列宽按内容比例分配；行斑马纹 */
 .md-view table { border-collapse: collapse; width: 100%; table-layout: auto; margin: 12px 0;
   font-size: 13.5px; }
+.md-view table { display: block; overflow-x: auto; }  /* 长表横向滚动，列宽由内容决定 */
 .md-view th, .md-view td { border: 1px solid var(--border); padding: 8px 14px; text-align: left;
-  vertical-align: top; word-break: break-word; }
-.md-view th { background: var(--panel-2); font-weight: 600; white-space: nowrap; }
+  vertical-align: top; white-space: nowrap; }
+.md-view th { background: var(--panel-2); font-weight: 600; }
 .md-view tbody tr:nth-child(even) { background: color-mix(in srgb, var(--panel-2) 45%, transparent); }
 .md-view tbody tr:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .md-view code { font-family: inherit; font-size: inherit; background: none; border: none;
