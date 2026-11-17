@@ -1386,6 +1386,12 @@ def _build_dimension_prompt(state: WorkflowState, dimension: _ReviewDimension) -
         prompt 文本。Skill 执行失败时返回 None。
     """
     skill = get_skill("code_review_dimension")
+    # P1 翻旧账防护（ui-checklist-demo5 实录）：上轮已采纳的审查建议
+    # 注入审查上下文——SQL 按审查建议修改的差异不是缺陷，防两个权威横跳
+    adopted = list(state.get("_adopted_fixes") or [])
+    adopted_text = (
+        "\n".join(f"- {f}" for f in adopted) if adopted else "无（本轮为首轮审查，无历史采纳记录）"
+    )
     context = SkillContext(
         input={
             "requirement_desc": state.get("requirement_summary", ""),
@@ -1394,6 +1400,7 @@ def _build_dimension_prompt(state: WorkflowState, dimension: _ReviewDimension) -
             "validation_result": state.get("validation_result", {}),
             "design_scheme": state.get("design_scheme", ""),
             "ddl_content": state.get("ddl_content", ""),
+            "adopted_fixes": adopted_text,
             "dimension": dict(dimension),
         },
         state=state,

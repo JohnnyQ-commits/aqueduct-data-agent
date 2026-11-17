@@ -264,6 +264,7 @@ def build_sql_fix_prompt(
     sql_content: str,
     issues_formatted: str,
     ddl_content: str = "",
+    adopted_fixes: list[str] | None = None,
 ) -> str:
     """组装 sql_fix 修复 prompt（sql_fix.tpl.md 优先，缺模板/异常走内置回退）。
 
@@ -274,8 +275,20 @@ def build_sql_fix_prompt(
     waybill_cnt 系全称）审查抓到后修复环 2 轮修不齐——修复 prompt 只有
     SQL + 问题清单，修复模型没有 DDL 列名权威清单可对照逐字改名。
     注入 ddl_content 后模板声明 DDL 是输出列名唯一权威。
+
+    adopted_fixes（P1 翻旧账防护，ui-checklist-demo5 实录）：上轮已采纳
+    的审查建议清单——修复 prompt 声明这些差异是主动修改非缺陷，修复模型
+    不再在「设计方案」与「审查意见」两个权威间横跳（轨迹 15→12→1→2→2）。
     """
     ddl_section = ddl_content.strip() or "未提供（以问题清单中内嵌的字段清单为准）"
+    adopted_section = ""
+    if adopted_fixes:
+        adopted_section = (
+            "\n\n## 上轮已采纳的审查建议（本轮修复不得回退这些修改）\n"
+            + "\n".join(f"- {f}" for f in adopted_fixes)
+            + "\n\n下述问题清单中若与上述已采纳修改相关的项（如恢复被移除的"
+            "逻辑），请勿机械回退——按问题清单的具体指示处理或保留现状。"
+        )
     try:
         from string import Template
 
@@ -285,7 +298,7 @@ def build_sql_fix_prompt(
         if tpl_path.exists():
             return Template(tpl_path.read_text(encoding="utf-8")).safe_substitute(
                 sql_content=sql_content,
-                issues_formatted=issues_formatted,
+                issues_formatted=issues_formatted + adopted_section,
                 ddl_content=ddl_section,
             )
     except Exception:
@@ -293,7 +306,7 @@ def build_sql_fix_prompt(
     fallback = (
         f"你是一个 SQL 工程师。以下 SQL 在校验中发现了问题，请修复。\n\n"
         f"## 原始 SQL\n```sql\n{sql_content}\n```\n\n"
-        f"## 发现的问题\n{issues_formatted}\n\n"
+        f"## 发现的问题\n{issues_formatted}{adopted_section}\n\n"
         f"## 目标表 DDL（输出列名唯一权威）\n{ddl_section}\n\n"
         f"涉及目标表列名/别名的问题以 DDL 列名为准逐字改名（同名同序，"
         f"禁止自造缩写）。\n\n"

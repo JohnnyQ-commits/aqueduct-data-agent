@@ -119,6 +119,24 @@ def _is_halt_error(error_msg: str) -> bool:
 
 # 第十刀补丁解析器已下沉 helpers（RE_PATCH_BLOCK / apply_sql_patches），
 # core 与 sql._self_check_fix 共用（第十一刀 11a，run 13 实录自检层漏接）。
+def _record_adopted_fixes(state: WorkflowState, issues: list) -> None:
+    """记录本轮修复环采纳的审查发现（P1 翻旧账防护，ui-checklist-demo5 实录）。
+
+    摘要截断 120 字符防 prompt 膨胀；同 message 去重（跨轮同一发现不重复记）；
+    上限 20 条防历史堆积。消费方：审查维度 prompt 的 $adopted_fixes 纪律区
+    + 修复 prompt 的"上轮已采纳"节。
+    """
+    existing = list(state.get("_adopted_fixes") or [])
+    seen = set(existing)
+    for issue in issues:
+        msg = str(issue.get("message") or "")[:120]
+        if not msg or msg in seen:
+            continue
+        seen.add(msg)
+        existing.append(msg)
+    state["_adopted_fixes"] = existing[-20:]
+
+
 def _run_fix_loop(state: WorkflowState) -> WorkflowState:
     """审查→修复循环：根据审查发现的问题让 LLM 修复 SQL。"""
     from .config.settings import get_settings
@@ -137,6 +155,11 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
 
     if not sql_content or not issues:
         return state
+
+    # 本轮修复的问题清单即"采纳记录"——审查复检时据此防翻旧账
+    # （ui-checklist-demo5 实录：SQL 按上轮审查建议删维表 JOIN，下轮
+    # 审查又拿设计方案原文判 Critical，两个权威间横跳 3 轮修不动）
+    _record_adopted_fixes(state, issues)
 
     # 最大迭代保护：防止无限循环。收敛感知（converge-20261111）：review 侧
     # 已按「Critical 严格下降可超 max、平台期/回升 halt」决策，这里必须同源
@@ -207,7 +230,10 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
     from .engine.nodes.helpers import build_sql_fix_prompt
 
     prompt = build_sql_fix_prompt(
-        sql_content, issues_formatted, ddl_content=state.get("ddl_content", "")
+        sql_content,
+        issues_formatted,
+        ddl_content=state.get("ddl_content", ""),
+        adopted_fixes=state.get("_adopted_fixes") or [],
     )
 
     logger.info("[task=%s] 修复循环: 发送修复 prompt（%d 字符）", req_name, len(prompt))
