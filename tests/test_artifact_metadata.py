@@ -238,3 +238,24 @@ class TestDqcCommentBanners:
         for line in header.split("\n")[:-1]:  # 最后一行是原 dqc_sql 首行
             if line.startswith("--"):
                 assert "[" not in line, f"头部注释行不得含 [: {line}"
+
+
+class TestScanVolumeTableParses:
+    """逐表扫描量表必须是合法 GFM 表格（行间无空行）。
+
+    2026-11-16 用户实录：section 用 \n\n join，表格每行之间都被空行
+    隔开 → marked/GFM 表格解析失败 → 阅读视图原样显示管道符文本。
+    """
+
+    def test_table_rows_single_newline(self):
+        from src.aqueduct.engine.nodes.sql import _append_scan_volume_section
+
+        profiles = {"dm.t1": "探查分区: 20261115\n行数: 100\n"}
+        out = _append_scan_volume_section("R", profiles)
+        i = out.find("| 源表")
+        block = out[i:]
+        lines = [ln for ln in block.split("\n") if ln.startswith("|")]
+        # 表头/分隔/数据行必须单换行相连（中间无空行）
+        joined = block[: block.find("> 行数")]
+        assert "\n\n|" not in joined, "表格行之间不得有空行（破坏 GFM 解析）"
+        assert len(lines) >= 3, "表头+分隔+至少一行数据"

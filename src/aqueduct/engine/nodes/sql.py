@@ -150,7 +150,6 @@ def node_sql(state: WorkflowState) -> WorkflowState:
         sql_path = save_artifact(state, f"Phase4-{req_name}.sql", sql_content)
         state["sql_content"] = sql_content
         state["sql_file"] = sql_path
-        state["metadata"] = {**(state.get("metadata", {})), "sql_done": "true"}
 
         # 自动运行 SQL 校验
         _auto_validate(state, sql_path)
@@ -163,6 +162,13 @@ def node_sql(state: WorkflowState) -> WorkflowState:
         _auto_lineage_async(state, sql_path)
         # 自动运行成本预估
         _auto_cost_estimate(state, sql_path)
+
+        # Phase 完成硬门槛（ClaudeCode 借鉴区 P0）：sql_done 只在工具链
+        # 全部跑完后打标——工具链任一环节异常（被下方 except 吞进 errors）
+        # 时不打标，checkpoint 冻结判据/UI 进度/resume 前缀不再被
+        # "标记完成但 errors 在场"的假完成状态骗过
+        if not state.get("errors"):
+            state["metadata"] = {**(state.get("metadata", {})), "sql_done": "true"}
 
         elapsed = time.time() - start
         logger.info(
@@ -1226,18 +1232,13 @@ def _append_scan_volume_section(report_md: str, table_profiles: dict) -> str:
     if not rows:
         return report_md
 
-    section = "\n\n".join(
-        [
-            "",
-            "## 逐表扫描量（探查实测）",
-            "",
-            "| 源表 | 探查分区 | 分区行数 |",
-            "|------|---------|---------|",
-            *rows,
-            "",
-            "> 行数为最新分区平台实测；总扫描量≈分区行数×日分区数，"
-            "调度前请结合分区保留策略评估。探查超时/失败的表以原文标注，未实测。",
-        ]
+    # 表格行必须单换行相连——GFM 表格行间有空行即解析失败，阅读视图会
+    # 原样显示管道符文本（2026-11-16 用户实录：\n\n join 把表格拆成段落）
+    section = (
+        "\n\n## 逐表扫描量（探查实测）\n\n"
+        + "\n".join(["| 源表 | 探查分区 | 分区行数 |", "|------|---------|---------|", *rows])
+        + "\n\n> 行数为最新分区平台实测；总扫描量≈分区行数×日分区数，"
+        "调度前请结合分区保留策略评估。探查超时/失败的表以原文标注，未实测。\n"
     )
     return report_md + section
 
