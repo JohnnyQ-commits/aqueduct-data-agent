@@ -17,6 +17,8 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parent.parent
 _SKILLS = _REPO / ".claude" / "skills"
 _MAPPING = _SKILLS / "data-developer" / "references" / "platform_adaptation.md"
+# change-management 有独立的 Phase 5 线上执行手册，同为平台专有内容指定承载点
+_MAPPING_CM = _SKILLS / "change-management" / "references" / "platform_adaptation.md"
 
 # skill 正文不得出现的平台专有字面量（新平台接入时也不该回来）
 _FORBIDDEN = [
@@ -31,7 +33,7 @@ _FORBIDDEN = [
 
 
 def _scanned_files() -> list[Path]:
-    return [p for p in sorted(_SKILLS.rglob("*.md")) if p != _MAPPING]
+    return [p for p in sorted(_SKILLS.rglob("*.md")) if p not in (_MAPPING, _MAPPING_CM)]
 
 
 class TestSkillBodiesChannelNeutral:
