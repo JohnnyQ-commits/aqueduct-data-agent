@@ -231,7 +231,11 @@ class TestThirdEvalCase:
         cases = load_manifest(_MANIFEST)
         assert len(cases) >= 3
         names = {c.name for c in cases}
-        assert {"ecommerce_greenfield", "ecommerce_refund_iterative", "supply_chain_inventory"} <= names
+        assert {
+            "ecommerce_greenfield",
+            "ecommerce_refund_iterative",
+            "supply_chain_inventory",
+        } <= names
         assert [c.scenario for c in cases].count("iterative") >= 1
 
     def test_supply_chain_case_wiring(self):

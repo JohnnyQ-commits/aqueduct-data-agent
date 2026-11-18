@@ -153,8 +153,7 @@ def test_scan_derives_duration_from_task_log(fresh_registry, tmp_path):
     """
     _make_run(tmp_path, "run_t", with_report=True)
     (tmp_path / "run_t" / "task.2026-10-28.log").write_text(
-        "2026-10-28 09:15:20 [INFO] start\n"
-        "2026-10-28 09:23:26 [INFO] end\n",
+        "2026-10-28 09:15:20 [INFO] start\n2026-10-28 09:23:26 [INFO] end\n",
         encoding="utf-8",
     )
     item = {r["name"]: r for r in reg.scan_run_dirs()}["run_t"]
