@@ -310,3 +310,47 @@ class TestSplitInPipeline:
 
         assert len(dqc_calls) == 5
         assert all(t == "dqc_gen" for t in dqc_calls)
+
+
+class TestFailureDiagnosis:
+    """DQC 失败备注两级治理：确定性规则先行 + LLM 兜底总结。
+
+    ui-checklist-demo5 实录：仪表盘备注列塞入 dp_client 整条平台报错对象
+    （20+ 行 Hive 日志/Java 堆栈）。修法：
+    1. 规则层——常见平台抖动/语法类错误直接映射「原因 + 建议动作」一句话；
+    2. LLM 层——规则不命中的长错误，调 dqc_gen 用极简 prompt 提炼
+       「问题/原因/建议」，成本可控（每 run 仅 FAIL 用例触发）。
+    """
+
+    def test_platform_transience_classified(self):
+        from src.aqueduct.engine.nodes.dqc import _diagnose_failure
+
+        err = (
+            "任务执行失败: {'resultId': 'x', 'log': ['ERROR : Ended Job = job_1 with "
+            "exception java.io.IOException(Could not find status of job:job_1)'], "
+            "'message': 'Error while processing statement: FAILED: Execution Error'}"
+        )
+        note = _diagnose_failure(err)
+        assert "YARN" in note and "重跑" in note, "平台抖动类给出一句话原因 + 重跑建议"
+        assert len(note) < 200, "备注必须是提炼后的一句话，不是原始日志"
+        assert "resultId" not in note and "at org.apache" not in note, "日志堆栈不得进备注"
+
+    def test_parse_exception_classified(self):
+        from src.aqueduct.engine.nodes.dqc import _diagnose_failure
+
+        err = "ParseException line 3:5 cannot recognize input near 'select'"
+        note = _diagnose_failure(err)
+        assert "语法" in note, "语法类给 SQL 修改方向"
+
+    def test_table_not_found_classified(self):
+        from src.aqueduct.engine.nodes.dqc import _diagnose_failure
+
+        note = _diagnose_failure("SemanticException [Error 10001]: Table not found 'dm_x.t'")
+        assert "不存在" in note
+
+    def test_unknown_long_error_falls_back_to_truncation(self):
+        from src.aqueduct.engine.nodes.dqc import _diagnose_failure
+
+        err = "未知错误形态 " + "x" * 500
+        note = _diagnose_failure(err)
+        assert len(note) <= 161, "规则未命中时截断兜底（LLM 总结在仪表盘层做）"
