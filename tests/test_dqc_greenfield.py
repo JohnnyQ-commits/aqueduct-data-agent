@@ -402,3 +402,65 @@ class TestDashboardUnverified:
         dashboard = _generate_quality_dashboard(state, _DQC_SQL)
         assert "未验证" in dashboard
         assert "目标表未建" in dashboard
+
+
+class TestExecutionReportNoteCompression:
+    """P1（2026-11-16 用户实跑实录）：DQC 执行报告备注列塞满平台原始 error。
+
+    用户实录：备注列 3000+ 字符 Java 堆栈（Could not find status of job
+    全栈轨迹）塞进 Markdown 表格单元格，不可读。修法 = 失败原因压缩：
+    只保留业务可读首行（message 的首个关键句），剥离 Java 堆栈/JSON 结构；
+    报告尾部加「失败用例详情」节保留完整错误供排查（信息不丢，只挪位置）。
+    """
+
+    RAW_ERROR = (
+        "任务执行失败: {'resultId': 'd632a74b', 'log': ['INFO : Stage-3 map = 100%', "
+        "\"ERROR : Ended Job = job_xxx with exception 'java.io.IOException("
+        "Could not find status of job:job_xxx)'\", "
+        "'java.io.IOException: Could not find status of job:job_xxx', "
+        "'\tat org.apache.hadoop.hive.ql.exec.mr.HadoopJobExecHelper.progress("
+        "HadoopJobExecHelper.java:298)', '\tat org.apache.hadoop.hive.ql.Driver.run("
+        "Driver.java:1182)'], 'isFinish': True, "
+        "'message': 'Error while processing statement: FAILED: Execution Error, "
+        "return code 1 from org.apache.hadoop.hive.ql.exec.mr.MapRedTask. "
+        "Could not find status of job:job_xxx', 'isSuccess': False}"
+    )
+
+    def _report(self, error: str) -> str:
+        from src.aqueduct.engine.nodes.dqc import _generate_dqc_execution_report
+
+        merged = [
+            {
+                "name": "波动监控-网点数环比",
+                "success": False,
+                "time_ms": 159665,
+                "error": error,
+                "status": "FAIL",
+            }
+        ]
+        return _generate_dqc_execution_report(merged, {"total_time_ms": 160000})
+
+    def test_note_cell_is_compressed(self):
+        """备注单元格不含堆栈/制表符——压缩为业务可读摘要（规则库命中则翻译）。"""
+        report = self._report(self.RAW_ERROR)
+        row = next(ln for ln in report.splitlines() if "波动监控-网点数环比" in ln)
+        assert "at org.apache" not in row, "堆栈帧不得进表格单元格"
+        assert "\t" not in row, "制表符不得进表格单元格（破坏 Markdown 表格）"
+        assert "resultId" not in row and "'log'" not in row, "原始 dict 结构不进单元格"
+        # 该形态命中规则库（YARN 瞬时故障）——输出业务可读建议而非堆栈原文
+        assert "YARN" in row or "重跑" in row, "根因被翻译成业务语言+处置建议"
+
+    def test_full_error_preserved_in_detail_section(self):
+        """完整错误挪到报告尾部详情节——信息不丢只挪位置。"""
+        report = self._report(self.RAW_ERROR)
+        assert "失败用例详情" in report
+        assert "HadoopJobExecHelper" in report, "完整堆栈在详情节可查"
+
+    def test_pass_case_no_note_noise(self):
+        """PASS 用例备注列保持空。"""
+        from src.aqueduct.engine.nodes.dqc import _generate_dqc_execution_report
+
+        merged = [{"name": "用例A", "success": True, "time_ms": 100, "error": "", "status": "PASS"}]
+        report = _generate_dqc_execution_report(merged, {"total_time_ms": 100})
+        row = next(ln for ln in report.splitlines() if "用例A" in ln)
+        assert row.rstrip().endswith("| |") or row.rstrip().endswith("|  |")

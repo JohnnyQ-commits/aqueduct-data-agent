@@ -550,6 +550,20 @@ def _merge_dqc_results(
     return merged
 
 
+def _compress_error_note(error: str) -> str:
+    """失败原因压缩（2026-11-16 用户实跑实录：备注列塞满 Java 堆栈）。
+
+    复用 _diagnose_failure（规则先行 + 截断兜底），前置堆栈剥离——
+    平台 error dict 里的 Java 堆栈帧/at 包名路径先清掉再进规则匹配，
+    制表符破坏 Markdown 表格结构一并清洗。
+    """
+    if not error:
+        return ""
+    text = error.replace("\\t", " ").replace("\t", " ")
+    text = re.sub(r"at\s+[\w.]+\([\w.]+:\d+\)", " ", text)
+    return _diagnose_failure(text)
+
+
 def _generate_dqc_execution_report(
     merged: list[dict],
     batch_data: dict,
@@ -595,9 +609,19 @@ def _generate_dqc_execution_report(
     for i, m in enumerate(merged, 1):
         status = _status_of(m)
         time_str = f"{m['time_ms']}ms"
-        note = m.get("error", "") if not m["success"] else ""
+        raw_error = m.get("error", "") if not m["success"] else ""
+        note = _compress_error_note(raw_error).replace("|", "\\|")
         name = m["name"].replace("|", "\\|")
         lines.append(f"| {i} | {name} | {status} | {time_str} | {note} |")
+
+    # 失败用例详情节：完整错误挪出表格（信息不丢只挪位置）
+    failed_items = [
+        (i, m) for i, m in enumerate(merged, 1) if _status_of(m) == "FAIL" and m.get("error")
+    ]
+    if failed_items:
+        lines += ["", "## 失败用例详情", ""]
+        for i, m in failed_items:
+            lines += [f"### #{i} {m['name']}", "", "```", str(m.get("error", ""))[:2000], "```", ""]
 
     lines.append("")
     return "\n".join(lines)
@@ -720,6 +744,45 @@ def _try_build_temp_table(state: WorkflowState, executor, target: str) -> str | 
 
 # 用例名形态：`-- [类别-子类] 描述`（DQC 模板契约，_parse_dqc_sql 同源）
 _RE_DQC_CASE_NAME = re.compile(r"^--\s*\[([^\]]+)\]")
+
+
+# 平台报错关键句 → (原因归类, 建议动作)。ui-checklist-demo5 实录：
+# 仪表盘备注塞整条 dp_client 报错对象（20+ 行日志/堆栈），有用信息一句话。
+_FAILURE_PATTERNS: tuple[tuple[str, str, str], ...] = (
+    (
+        "Could not find status of job",
+        "YARN 作业状态接口瞬时故障（作业已跑完，取状态时丢失）",
+        "属于执行环境抖动，重跑该用例即可",
+    ),
+    (
+        "PartitionOverLimit",
+        "分区扫描数超平台上限（未做分区裁剪）",
+        "给 WHERE 补 inc_day 分区过滤后再跑",
+    ),
+    ("Table not found", "引用的表在平台/当前租户不存在", "确认表已部署或改用真实表名（防幻觉表）"),
+    (
+        "Invalid function",
+        "使用了平台 Hive 不支持的函数",
+        "按审查替代写法改写（如 nullif → case when）",
+    ),
+    ("ParseException", "SQL 语法解析失败", "检查报错行附近的 SQL 语法"),
+    ("Invalid column reference", "引用了子查询/表中不存在的列", "对照投影清单修正列名或别名"),
+    ("semantic_exception", "语义校验失败（列/表/分区级）", "按报错行号定位修正"),
+)
+
+
+def _diagnose_failure(error: str) -> str:
+    """失败备注提炼：确定性规则先行，未命中截断兜底（LLM 总结在仪表盘层做）。
+
+    返回一句话「原因 + 建议」，不含日志堆栈/resultId。
+    """
+    err = str(error)
+    for key, cause, advice in _FAILURE_PATTERNS:
+        if key.lower() in err.lower():
+            return f"{cause}；{advice}"
+    # 未命中：压缩空白后截断兜底（完整错误在 DQC 执行报告）
+    compact = " ".join(err.split())
+    return compact[:160] + ("…" if len(compact) > 160 else "")
 
 
 def _dqc_file_header(state: WorkflowState, dqc_sql: str) -> str:
