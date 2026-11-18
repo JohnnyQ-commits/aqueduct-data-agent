@@ -127,6 +127,21 @@ def load_dp_env() -> dict[str, str]:
     return env
 
 
+def _summarize_job_failure(data: dict) -> str:
+    """执行失败响应 → 关键句摘要（堆栈/resultId/url 剔除，完整日志在平台侧）。
+
+    优先 message 字段；缺失时从 log 提取 ERROR/WARN 行；均无则截断兜底。
+    """
+    msg = str(data.get("message") or "").strip()
+    if msg:
+        return msg[:300]
+    log_lines = data.get("log") or []
+    err_lines = [ln for ln in log_lines if "ERROR" in str(ln) or "FAILED" in str(ln)]
+    if err_lines:
+        return " | ".join(str(ln).strip() for ln in err_lines[:3])[:300]
+    return str(data)[:200]
+
+
 class DataPlatformAdapter:
     """数据平台 SQL 执行适配器。"""
 
@@ -276,7 +291,10 @@ class DataPlatformAdapter:
             if data.get("isFinish"):
                 if data.get("isSuccess"):
                     return str(data["resultId"])
-                raise RuntimeError(f"任务执行失败: {data}")
+                # 摘要而非整条响应——完整 dict（20+ 行 Hive 日志/Java 堆栈）
+                # 曾被塞进仪表盘备注列（2026-11-16 实录）。关键句 = message
+                # 字段；缺 message 时从 log 提取 ERROR 行；再兜底截断。
+                raise RuntimeError(f"任务执行失败: {_summarize_job_failure(data)}")
 
         raise TimeoutError(f"任务超时 ({max(attempts * 5 // 60, 1)} min)")
 

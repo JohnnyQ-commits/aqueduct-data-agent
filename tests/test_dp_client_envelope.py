@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -388,3 +389,49 @@ class TestPrestoEngineRouting:
 
         submit_calls = [c for c in adapter.client.calls if c[0] == "POST"]
         assert submit_calls[0][1] == "/bdp-fc-ide-external-controller/hive/execute"
+
+
+class TestHiveWaitErrorMessage:
+    """执行失败异常只带关键句——不把整条响应 dict（20+ 行 Hive 日志/堆栈）
+    塞进异常文本（2026-11-16 实录：仪表盘备注列被整坨日志撑爆）。"""
+
+    def _wait_with(self, data: dict, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        with patch.object(adapter, "client") as mock_client:
+            resp = MagicMock()
+            resp.raise_for_status = lambda: None
+            resp.json.return_value = {"data": data}
+            mock_client.get.return_value = resp
+            return adapter._hive_wait(58008694, "win")
+
+    def test_failure_message_is_concise(self, monkeypatch):
+        data = {
+            "isFinish": True,
+            "isSuccess": False,
+            "resultId": "r-1",
+            "message": "FAILED: Execution Error, return code 1. Could not find status of job:job_1",
+            "log": [f"INFO line {i}" for i in range(30)] + ["at org.apache.hadoop.X"],
+            "url": {"app": "http://yarn"},
+        }
+        with pytest.raises(RuntimeError) as exc:
+            self._wait_with(data, monkeypatch)
+        msg = str(exc.value)
+        assert "任务执行失败" in msg
+        assert "Could not find status of job" in msg, "message 关键句必须保留"
+        assert "at org.apache" not in msg, "堆栈帧不得进异常文本"
+        assert "'log'" not in msg and "resultId" not in msg, "原始 dict 结构不进异常文本"
+        assert len(msg) < 400, "异常文本必须是摘要而非整条响应"
+
+    def test_failure_without_message_falls_back_to_key_error_lines(self, monkeypatch):
+        data = {
+            "isFinish": True,
+            "isSuccess": False,
+            "message": "",
+            "log": [
+                "INFO : ok",
+                "ERROR : FAILED: Execution Error, return code 1 from mr.MapRedTask",
+            ],
+        }
+        with pytest.raises(RuntimeError) as exc:
+            self._wait_with(data, monkeypatch)
+        assert "FAILED: Execution Error" in str(exc.value), "无 message 时从 log 提取 ERROR 行"
