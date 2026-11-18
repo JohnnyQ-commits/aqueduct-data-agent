@@ -384,23 +384,28 @@ Phase 6 生成的 `knowledge/domains/{domain_id}.json` 须符合以下结构。
 ```json
 {
   "domain_id": "unique_identifier",
-  "domain_name": "业务域中文名称",
-  "entities": [
-    {
-      "name": "实体名称",
-      "table": "schema.table_name",
+  "name": "业务域中文名称",
+  "version": "1.0.0",
+  "description": "域描述",
+  "metadata": {"owner": "Data Team", "update_frequency": "Daily"},
+  "entities": {
+    "实体名": {
+      "primary_key": "pk_field",
+      "source": "schema.table_name",
       "attributes": [{"name": "字段名", "type": "数据类型", "description": "说明"}],
-      "primary_key": ["pk_field"]
+      "description": "实体说明"
     }
-  ],
+  },
   "relationships": [
-    {"from": "实体A", "to": "实体B", "type": "1:N", "description": "关系说明"}
+    {"from": "实体A", "to": "实体B", "cardinality": "1:N", "condition": "A.pk = B.fk", "description": "关系说明"}
   ],
-  "metrics": [
-    {"name": "指标名", "formula": "SUM/NVL/COUNT表达式", "description": "业务含义"}
-  ]
+  "metrics": {
+    "指标名": {"name": "指标名", "formula": "SUM/NVL/COUNT表达式", "description": "业务含义"}
+  }
 }
 ```
+
+> **结构契约**：`entities`/`metrics` 是 **dict**（实体名/指标名为键），不是 list；关系字段是 `cardinality`（不是 `type`）——与 `tools/semantic.py` 的消费契约一致。
 
 ## 快速执行
 

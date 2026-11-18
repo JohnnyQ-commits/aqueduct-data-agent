@@ -381,23 +381,30 @@ def _generate_index(domains: list[dict], base_dir: str) -> str:
 def load_all_domains(domains_dir: str | Path) -> list[dict]:
     """加载所有业务域 JSON 文件。
 
-    支持两种结构：
-    - 扁平模式: domains_dir/*.json
+    支持两种结构，**并集而非互斥**（混合目录实录：嵌套+扁平并存时旧实现
+    的 `if not domains` 兜底会静默丢弃扁平文件——任何人在混合目录跑 sync
+    就丢域）：
     - 域目录模式: domains_dir/*/domain.json
+    - 扁平模式: domains_dir/*.json
+    同名 domain_id 以域目录模式为准（嵌套是主形态），扁平重复项跳过。
     """
     domains_dir = Path(domains_dir)
-    domains = []
+    domains: list[dict] = []
+    seen_ids: set[str] = set()
 
-    # 优先尝试域目录模式
     for domain_json in sorted(domains_dir.glob("*/domain.json")):
         with open(domain_json, encoding="utf-8") as f:
-            domains.append(json.load(f))
+            data = json.load(f)
+        domains.append(data)
+        seen_ids.add(str(data.get("domain_id", "")))
 
-    # 兼容扁平模式
-    if not domains:
-        for file_path in sorted(domains_dir.glob("*.json")):
-            with open(file_path, encoding="utf-8") as f:
-                domains.append(json.load(f))
+    for file_path in sorted(domains_dir.glob("*.json")):
+        with open(file_path, encoding="utf-8") as f:
+            data = json.load(f)
+        if str(data.get("domain_id", "")) in seen_ids:
+            continue
+        domains.append(data)
+        seen_ids.add(str(data.get("domain_id", "")))
 
     return domains
 

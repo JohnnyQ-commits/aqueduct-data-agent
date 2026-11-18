@@ -166,3 +166,57 @@ class TestProductivityBoardScanScope:
         assert metrics["sql_lines"] == 10
         assert metrics["doc_count"] == 1
         assert metrics["lineage_graphs"] == 1
+
+
+class TestLoadAllDomainsMixedDirs:
+    """semantic.py 互斥改合并（P1 防坑，TODO 登记）：混合目录并集不丢域。
+
+    旧实现 `if not domains` 兜底：嵌套+扁平并存时扁平文件静默丢弃——
+    任何人在混合目录跑 sync 就丢域。新实现并集 + domain_id 去重
+    （嵌套为主形态，同名扁平项跳过）。
+    """
+
+    def test_mixed_dirs_load_both(self, tmp_path):
+        import json
+
+        from src.aqueduct.tools.semantic import load_all_domains
+
+        # 嵌套域 + 扁平域并存
+        nested = tmp_path / "alpha"
+        nested.mkdir()
+        (nested / "domain.json").write_text(
+            json.dumps({"domain_id": "alpha", "name": "嵌套域"}), encoding="utf-8"
+        )
+        (tmp_path / "beta.json").write_text(
+            json.dumps({"domain_id": "beta", "name": "扁平域"}), encoding="utf-8"
+        )
+
+        domains = load_all_domains(tmp_path)
+        ids = {d["domain_id"] for d in domains}
+        assert ids == {"alpha", "beta"}, "混合目录两域都在（旧实现丢 beta）"
+
+    def test_duplicate_domain_id_nested_wins(self, tmp_path):
+        import json
+
+        from src.aqueduct.tools.semantic import load_all_domains
+
+        nested = tmp_path / "alpha"
+        nested.mkdir()
+        (nested / "domain.json").write_text(
+            json.dumps({"domain_id": "alpha", "name": "嵌套版"}), encoding="utf-8"
+        )
+        (tmp_path / "alpha.json").write_text(
+            json.dumps({"domain_id": "alpha", "name": "扁平重复版"}), encoding="utf-8"
+        )
+
+        domains = load_all_domains(tmp_path)
+        assert len(domains) == 1
+        assert domains[0]["name"] == "嵌套版", "同名以嵌套为准"
+
+    def test_flat_only_still_works(self, tmp_path):
+        import json
+
+        from src.aqueduct.tools.semantic import load_all_domains
+
+        (tmp_path / "solo.json").write_text(json.dumps({"domain_id": "solo"}), encoding="utf-8")
+        assert [d["domain_id"] for d in load_all_domains(tmp_path)] == ["solo"]
