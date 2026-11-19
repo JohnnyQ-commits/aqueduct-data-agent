@@ -28,6 +28,37 @@ def _marker_is_true(state: WorkflowState, key: str) -> bool:
     return (state.get("metadata") or {}).get(key) == "true"
 
 
+# Phase → 该完成的验证产物名模式（"完成即证据"：complete 事件附带
+# 该 Phase 在 artifacts 中的产物路径清单，UI/报告直接引用不再猜文件名）
+_PHASE_EVIDENCE_PATTERNS: dict[str, tuple[str, ...]] = {
+    "phase4": ("Phase4-",),
+    "phase45": ("Phase5-",),
+    "phase5": ("Phase5-数据质量测试", "Phase5-质量仪表盘"),
+    "phase6": ("Phase6-",),
+}
+
+
+def _phase_evidence(state: WorkflowState, phase: str) -> list[str]:
+    """从 artifacts 提取该 Phase 的产物路径（按归属 Phase 前缀切分）。"""
+    artifacts = state.get("artifacts") or []
+    patterns = _PHASE_EVIDENCE_PATTERNS.get(phase, ())
+    out = []
+    for a in artifacts:
+        name = str(a)
+        if phase == "phase4" and not name.replace("\\", "/").split("/")[-1].startswith("Phase4-"):
+            continue
+        if phase == "phase45" and "_审查报告" not in name and "_人工跟进清单" not in name:
+            continue
+        if phase == "phase5" and not ("数据质量测试" in name or "质量仪表盘" in name):
+            continue
+        if phase == "phase6" and not name.replace("\\", "/").split("/")[-1].startswith("Phase6-"):
+            continue
+        if patterns and not any(p in name for p in patterns):
+            continue
+        out.append(name)
+    return out
+
+
 def phase_completion(state: WorkflowState) -> dict:
     """全管道完成状态唯一权威判据。
 
@@ -44,4 +75,7 @@ def phase_completion(state: WorkflowState) -> dict:
     result: dict = {phase: _marker_is_true(state, key) for phase, key in _PHASE_MARKERS.items()}
     result["unhandled_errors"] = unhandled
     result["all_done"] = all(result[p] for p in _PHASE_MARKERS) and not unhandled
+    # 完成即证据（P1）：各 Phase 的验证产物路径——complete 事件/UI/报告
+    # 直接消费，不再按文件名 pattern 自行猜测
+    result["evidence"] = {phase: _phase_evidence(state, phase) for phase in _PHASE_MARKERS}
     return result

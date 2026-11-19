@@ -35,6 +35,7 @@ from .engine.nodes import (
     node_review,
     node_sql,
 )
+from .engine.phase_gates import phase_completion
 from .engine.recovery import ErrorSeverity, RecoveryStrategy
 from .engine.state import WorkflowState
 from .exceptions import WorkflowHaltError
@@ -62,6 +63,14 @@ _CHECKPOINT_PRODUCT_KEYS: dict[str, str] = {
     "sql": "sql_content",
     "review": "review_result",
     "dqc": "dqc_result",
+}
+
+# phase 名 → phase_gates 判据键（完成即证据映射用）
+_PHASE_TO_GATE: dict[str, str] = {
+    "sql": "phase4",
+    "review": "phase45",
+    "dqc": "phase5",
+    "report": "phase6",
 }
 
 # 变更管理节点流水线
@@ -724,6 +733,19 @@ def _run_pipeline(
                 )
             elif not checkpoint_products_missing:
                 try:
+                    # 完成即证据（P1，ClaudeCode 借鉴区）：Phase 完成事件时
+                    # 把 evidence 快照进 metadata——UI/交付总报告直接引用
+                    # （校验报告/审查报告/血缘图路径），不再按文件名 pattern 猜
+                    phase_key = f"{phase_name}_evidence"
+                    completion = phase_completion(state)
+                    evidence = completion.get("evidence", {}).get(
+                        _PHASE_TO_GATE.get(phase_name, ""), []
+                    )
+                    if evidence:
+                        state["metadata"] = {
+                            **(state.get("metadata", {})),
+                            phase_key: evidence,
+                        }
                     on_phase_complete(phase_name, state)
                 except Exception:
                     logger.warning("断点续跑 checkpoint 回调异常（不阻塞管道）", exc_info=True)

@@ -144,3 +144,50 @@ class TestPhaseCompletion:
         result = phase_completion(state)
         assert result["all_done"] is False
         assert result["unhandled_errors"] == ["SQL 开发异常: boom"]
+
+
+class TestPhaseEvidence:
+    """complete 事件带证据引用（P1，ClaudeCode 借鉴区）。
+
+    "完成即证据"：phase_completion 扩展 evidence 提取——每个 Phase 完成
+    时附其在 artifacts 中的验证产物路径清单（校验报告/审查报告/血缘图等），
+    UI 与交付总报告直接引用，不再自己按文件名 pattern 猜。
+    """
+
+    def test_evidence_of_phase4_artifacts(self):
+        state = {
+            "metadata": {"sql_done": "true"},
+            "errors": [],
+            "artifacts": [
+                "output/x/Phase1-需求理解摘要.md",
+                "output/x/Phase4-demo.sql",
+                "output/x/Phase4-SQL校验报告.md",
+                "output/x/Phase4-成本预警.md",
+                "output/x/Phase4-字段级血缘图.md",
+                "output/x/Phase5-数据质量测试.sql",
+            ],
+        }
+        result = phase_completion(state)
+        ev4 = result["evidence"]["phase4"]
+        assert "Phase4-demo.sql" in "".join(ev4)
+        assert "Phase4-SQL校验报告.md" in "".join(ev4)
+        assert all("Phase5" not in p for p in ev4), "Phase4 证据不含后续 Phase 产物"
+
+    def test_evidence_review_phase(self):
+        state = {
+            "metadata": {"review_done": "true"},
+            "errors": [],
+            "artifacts": [
+                "output/x/Phase4-demo.sql",
+                "output/x/Phase5-x_审查报告.md",
+                "output/x/Phase5-x_人工跟进清单.md",
+            ],
+        }
+        result = phase_completion(state)
+        ev = result["evidence"]["phase45"]
+        assert any("审查报告" in p for p in ev)
+
+    def test_evidence_empty_when_no_artifacts(self):
+        state = {"metadata": {"sql_done": "true"}, "errors": [], "artifacts": []}
+        result = phase_completion(state)
+        assert result["evidence"]["phase4"] == []
