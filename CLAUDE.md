@@ -111,7 +111,7 @@ aqueduct dev examples/ecommerce_daily_stat.md
 
 ## Claude Skills
 
-本项目有 5 个 Claude Code Skills：
+本项目有 6 个 Claude Code Skills：
 
 | Skill | 触发方式 | 用途 | 优先级 |
 |-------|---------|------|--------|
@@ -119,6 +119,7 @@ aqueduct dev examples/ecommerce_daily_stat.md
 | `/aqueduct` | 用户提到"数据开发"、"ETL开发"、"需求转SQL"等 | 框架调用入口，默认路由到 `/data-developer` | 路由层 |
 | `/aqueduct-dev` | 用户明确提到"CLI"、"管道" | 启动 7 阶段 CLI 管道 | 仅明确指定时 |
 | `/aqueduct-review` | 用户要求审查 SQL 变更、对比线上版本 | SQL 审查模式（差异比对 + 需求覆盖度） | — |
+| `/sql-optimizer` | 用户说"优化SQL"、"跑得慢"、"提前过滤" | 性能优化审查（第〇层判断+六层框架，输出等价改写） | — |
 | `/change-management` | 用户提到"变更"、"CR" | 交付后需求变更管理 | — |
 
 ## 配置文件

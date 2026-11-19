@@ -258,3 +258,28 @@ class TestUICommand:
             assert called.get("port") == occupied + 1, "被占端口自动顺延 +1"
         finally:
             holder.close()
+
+
+class TestGradioUiPortProbe:
+    """Gradio 兜底入口（--ui）与新前端共用端口顺延探测——CLodop 占 8000 实录。"""
+
+    def test_dev_ui_uses_pick_free_port(self, monkeypatch, tmp_path):
+        """--ui 路径调用 _pick_free_port 并把选定端口传给 launch。"""
+        import importlib
+        import types
+
+        cli_main = importlib.import_module("src.aqueduct.cli.main")
+
+        # gradio 已安装与否不影响——mock ui.launch 捕获端口
+        fake_launch = {}
+        monkeypatch.setattr(
+            "src.aqueduct.ui.app.launch",
+            lambda **kw: fake_launch.update(kw),
+            raising=False,
+        )
+        monkeypatch.setattr(cli_main, "_pick_free_port", lambda p, max_probe=20: 7861)
+
+        args = types.SimpleNamespace(requirement=None, output=None)
+        code = cli_main._dev_ui(args)
+        assert code == 0
+        assert fake_launch.get("server_port") == 7861

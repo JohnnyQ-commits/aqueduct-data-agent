@@ -282,6 +282,9 @@ def launch(
     output_dir: str | None = None,
     resume: bool = False,
     requirement_name: str | None = None,
+    server_port: int = 7860,
 ) -> None:
     """CLI --ui 入口：构建应用并启动本地服务（自动开浏览器）。"""
-    create_app(requirement_text, output_dir, resume, requirement_name).launch(inbrowser=True)
+    create_app(requirement_text, output_dir, resume, requirement_name).launch(
+        inbrowser=True, server_port=server_port
+    )

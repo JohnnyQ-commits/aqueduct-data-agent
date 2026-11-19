@@ -202,11 +202,15 @@ def _dev_ui(args: argparse.Namespace) -> int:
     from ..ui.app import launch  # 惰性导入：非 --ui 路径永不触碰 gradio
 
     # 需求名透传：文件输入取文件名 stem，替换交付物里的 "requirement" 占位
+    port = _pick_free_port(7860)
+    if port != 7860:
+        print(f"[WARN] 端口 7860 被占用，自动改用 {port}", flush=True)
     launch(
         requirement_text=req_text,
         output_dir=args.output,
         resume=getattr(args, "resume", False),
         requirement_name=Path(args.requirement).stem if args.requirement else None,
+        server_port=port,
     )
     return 0
 
