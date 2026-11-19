@@ -98,6 +98,7 @@ class TestDevUi:
             "output_dir": None,
             "resume": False,
             "requirement_name": None,
+            "server_port": 7860,
         }
 
 
