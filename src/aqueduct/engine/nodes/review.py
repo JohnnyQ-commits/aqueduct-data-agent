@@ -1162,6 +1162,14 @@ def node_review(state: WorkflowState) -> WorkflowState:
                 return state
 
         req_name = state.get("metadata", {}).get("requirement_name", "code_review")
+        # 文档标题规范（2026-10-22 对比实录 + 11-13 补齐）：审查报告唯一缺 H1
+        # 的交付物（维度拆分响应以 `## 维度审查` 开头）——落盘前补 H1 与元数据块
+        if not llm_response.lstrip().startswith("# "):
+            llm_response = (
+                f"# Phase 4.5 — 代码审查报告：{req_name}\n\n"
+                f"> 生成时间: {time.strftime('%Y-%m-%d %H:%M:%S')} | "
+                f"审查对象: Phase4-{req_name}.sql | 引擎: aqueduct 管道\n\n" + llm_response
+            )
         save_artifact(state, f"Phase5-{req_name}_审查报告.md", llm_response)
         state["review_result"] = llm_response
         state["metadata"] = {**(state.get("metadata", {})), "review_done": "true"}
