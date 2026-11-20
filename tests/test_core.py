@@ -1895,3 +1895,73 @@ class TestConvergenceBudgetWiring:
             _run_fix_loop(state)
 
         assert not captured, "平台期不得继续烧轮次"
+
+
+class TestFixLoopRejectionAuditAndStepwise:
+    """第 26 刀（enforce-check refund 实录）：修复环 3 轮全被 re-lint 拒、零成效。
+
+    轨迹 11→7→10→10 的真相：修复模型每次输出 5000+ 字符大改版试图一并修
+    全部语义 Critical，反而引入新 lint ERROR（1→2→5）被门禁全拒——修复环
+    实际零修改，Critical 变化全来自审查方差。三修法：
+    a) 拒绝路径落审计副本（此前只有接受路径落 _fixN，拒绝无材料复盘）
+    b) 拒绝反馈 prompt 明示"小步修"纪律（只修 1-2 项，其余逐字不变）
+    c) 被拒审计副本可对照原 SQL 定位新引入 ERROR 的行
+    """
+
+    @patch(
+        "src.aqueduct.engine.nodes.helpers.save_artifact",
+        side_effect=lambda s, n, c: f"output/{n}",
+    )
+    @patch("src.aqueduct.engine.nodes.helpers.is_valid_sql", return_value=True)
+    @patch("src.aqueduct.engine.nodes.helpers.extract_sql_block")
+    @patch("src.aqueduct.engine.nodes.helpers.call_llm")
+    def test_rejected_fix_saves_audit_copy(self, mock_llm, mock_extract, _mock_valid, mock_save):
+        """拒绝路径落 Phase4-{req}_reject{N}.sql 审计副本（此前只拒不存）。"""
+        from src.aqueduct.core import _run_fix_loop
+
+        bad_sql = (
+            "insert OVERWRITE TABLE dm.t\nselect UPPER(x) as a\nfrom dm.src\nwhere inc_day = '1'\n;"
+        )
+        # 修复输出：修好大小写但引入无保护除法——net ERROR 反升必拒
+        worse_sql = "insert overwrite table dm.t\nwith c as (select 1 from dm.src)\nselect UPPER(x) as a, total / cnt as b from c\nwhere inc_day = '1'\n;"
+
+        state = {
+            "requirement": "需求",
+            "mode": "dev",
+            "metadata": {"requirement_name": "audit_test"},
+            "errors": [],
+            "artifacts": [],
+            "sql_content": bad_sql,
+            "fix_iterations": 0,
+            "_review_issues": [
+                {"severity": "Critical", "message": "语义问题 A"},
+                {"severity": "Critical", "message": "语义问题 B"},
+            ],
+            "_critical_history": [],
+            "_needs_fix_loop": True,
+        }
+
+        mock_extract.return_value = worse_sql
+        mock_llm.return_value = f"```sql\n{worse_sql}\n```"
+
+        saved: list[str] = []
+        mock_save.side_effect = lambda s, n, c: saved.append(n) or f"output/{n}"
+
+        with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
+            mock_settings.return_value.max_fix_iterations = 1
+            result = _run_fix_loop(state)
+
+        # 拒绝路径也落审计副本
+        assert any("_reject" in n for n in saved), f"拒绝路径应落审计副本，实际 saved={saved}"
+        assert result["sql_content"] == bad_sql, "修复被拒保留原 SQL"
+
+    def test_rejection_feedback_has_stepwise_discipline(self):
+        """拒绝反馈 prompt 带小步修纪律：明示只修 1-2 项、其余逐字不变。"""
+        from src.aqueduct.core import _build_rejection_feedback
+
+        feedback = _build_rejection_feedback(
+            ["关键字应全小写：COUNT(1)", "另一个新 ERROR"], fix_count=2
+        )
+        assert "小步修" in feedback or "只修" in feedback
+        assert "COUNT(1)" in feedback  # 新引入的 ERROR 在场
+        assert "逐字" in feedback, "要求其余部分逐字不变"

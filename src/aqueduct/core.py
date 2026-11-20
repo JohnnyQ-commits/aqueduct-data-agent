@@ -146,6 +146,29 @@ def _record_adopted_fixes(state: WorkflowState, issues: list) -> None:
     state["_adopted_fixes"] = existing[-20:]
 
 
+def _build_rejection_feedback(rejected_lint: list[str], fix_count: int) -> str:
+    """被拒修复的反馈 prompt 节（第 26 刀 b：小步修纪律）。
+
+    enforce-check refund 实录：修复模型每轮输出 5000+ 字符大改版试图
+    一并修全部语义 Critical，反而引入新 lint ERROR（1→2→5）被门禁全拒，
+    3 轮零成效。根因是模型不知道"被拒=改动面太大"，重复大改版。
+    反馈明示小步修纪律：只修 1-2 项、其余逐字不动——lint ERROR 数是
+    门禁的接受标准，改动面越小引入新错的概率越低。
+    """
+    names = "\n".join(f"- {m}" for m in rejected_lint)
+    return (
+        "\n\n## 上一次修复被拒绝的原因（第 "
+        f"{fix_count} 次尝试，本次必须改变策略）\n"
+        "上一次修复引入了以下新的规范/语法错误，已被门禁整体回退，原 SQL 未变：\n"
+        f"{names}\n\n"
+        "**小步修纪律（强制）**：上一次失败的原因是改动面太大——试图一次修"
+        "所有问题反而引入新错误。本次**只修复问题清单中的前 1-2 项**（优先"
+        "机械类：大小写/缺分区/除法保护），**其余部分保持与原 SQL 逐字相同**"
+        "——包括空行、注释、缩进、未点名问题的写法。修复项之外的任何改动"
+        "都可能触发门禁再次拒绝。"
+    )
+
+
 def _run_fix_loop(state: WorkflowState) -> WorkflowState:
     """审查→修复循环：根据审查发现的问题让 LLM 修复 SQL。"""
     from .config.settings import get_settings
@@ -208,10 +231,8 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
     # 必须进下一轮 prompt。
     rejected_lint = state.get("_rejected_fix_lint") or []
     if rejected_lint:
-        issues_formatted += (
-            "\n\n## 上一次修复被拒绝的原因（本次必须避免重犯）\n"
-            "上一次修复引入了以下新的规范/语法错误，已被门禁整体回退，原 SQL 未变：\n"
-            + "\n".join(f"- {m}" for m in rejected_lint)
+        issues_formatted += _build_rejection_feedback(
+            rejected_lint, state.get("_rejected_fix_count", 0)
         )
 
     # DDL 修复通道（converge-20261103b 实录，2026-11-04）：审查 Critical 锚在
@@ -345,6 +366,14 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
             before_errors,
             after_errors,
         )
+        # 第 26 刀 a)（enforce-check refund 实录）：拒绝路径落审计副本——
+        # 此前只有接受路径落 _fixN，拒绝零材料复盘（3 轮全拒看不到模型
+        # 到底改了什么、新 ERROR 出在哪行）
+        try:
+            reject_no = state.get("fix_iterations", 0) + 1
+            save_artifact(state, f"Phase4-{req_name}_reject{reject_no}.sql", fixed_sql)
+        except Exception:
+            logger.warning("[task=%s] 拒绝修复审计副本落盘失败", req_name, exc_info=True)
         # 反馈回路（after-batch1b 实录）：把本次修复引入的错误留给下一轮 prompt，
         # 否则模型重复同类修复、两轮耗尽后确定性 halt。
         before_keys = {_lint_key(i) for i in before_lint}
@@ -356,6 +385,7 @@ def _run_fix_loop(state: WorkflowState) -> WorkflowState:
         state["_rejected_fix_lint"] = introduced or [
             i.get("message", "") for i in fixed_lint if i["severity"] == "Critical"
         ]
+        state["_rejected_fix_count"] = state.get("_rejected_fix_count", 0) + 1
         state["fix_iterations"] = state.get("fix_iterations", 0) + 1
         state["_needs_fix_loop"] = False
         return state
