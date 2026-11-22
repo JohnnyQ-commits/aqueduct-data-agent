@@ -856,14 +856,36 @@ def _update_domain_json(state: WorkflowState) -> None:
     req_name = state.get("metadata", {}).get("requirement_name", "unknown")
 
     try:
+        settings = get_settings()
         ddl = state.get("ddl_content", "")
         sql = state.get("sql_content", "")
         if not ddl and not sql:
             logger.debug("[task=%s] 无 DDL/SQL 内容，跳过 domain.json 更新", req_name)
             return
 
-        # 确定 domain_id
+        # 确定 domain_id（P1 域合并第一刀，TODO 672）：显式指定 > 语义归属 >
+        # 需求名生成。语义归属用 MemoryStore.match_domain（阈值 0.3）——
+        # 同语义需求（迭代/复跑）合并进既有域，不再各建碎片域（人员管理×2
+        # 实证：「沉淀→召回→复用」断在沉淀端）
         domain_id = state.get("domain_id")
+        if not domain_id:
+            try:
+                from ...memory.store import MemoryStore
+
+                store = MemoryStore(
+                    domains_dir=settings.knowledge_dir,
+                    dynamic_dir=settings.dynamic_knowledge_dir / "domains",
+                )
+                matched = store.match_domain(f"{req_name} {state.get('requirement', '')}")
+                if matched is not None:
+                    domain_id = matched.domain_id
+                    logger.info(
+                        "[task=%s] 域合并: 语义匹配命中既有域 %s（不再新建碎片域）",
+                        req_name,
+                        domain_id,
+                    )
+            except Exception:
+                logger.warning("[task=%s] 域语义归属异常，回退需求名生成", req_name, exc_info=True)
         if not domain_id:
             # 从需求名称生成 domain_id
             domain_id = re.sub(r"[^\w一-鿿]", "_", req_name)[:40].strip("_")
