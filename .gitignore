@@ -73,9 +73,10 @@ htmlcov/
 .claude_tmp/
 .tmp/
 
-# 内部文档（不提交到远程）
+# 内部文档（不提交到远程）；README 截图例外入库
 internal/
-docs/
+docs/*
+!docs/images/
 
 # 废弃文件（迁移残留）
 .deprecated/

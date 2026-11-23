@@ -102,6 +102,21 @@ class TestFindViolations:
         violations = mod.find_violations(["src/aqueduct/core.py", ".env", "README.md"])
         assert [v[0] for v in violations] == [".env"]
 
+    def test_docs_images_allowlisted_for_readme_screenshots(self):
+        """docs/images/（README 截图）放行，docs/ 其余照拒——gitignore !例外镜像。
+
+        2026-11-23 实录：README 加 UI 实录图被 hook 拒，hook 与 .gitignore
+        的 !docs/images/ 例外不同步；白名单必须显式镜像而非靠前缀巧合。
+        """
+        mod = _load_checker()
+        # 放行
+        assert mod.find_violations(["docs/images/web-run-detail.png"]) == []
+        assert mod.find_violations(["docs/images/web-lineage.png"]) == []
+        # docs/ 其余仍拒
+        assert mod.find_violations(["docs/内部平台架构.md"]) != []
+        # 白名单前缀不外溢：docs/images 子路径下的奇怪文件也放行（截图目录整体豁免）
+        assert mod.find_violations(["docs/images/sub/readme-asset.svg"]) == []
+
     def test_windows_separators_normalized(self):
         """Windows 传参带反斜杠也能拦（钩子管道里 git 始终给正斜杠，防手工调用漏网）。"""
         mod = _load_checker()

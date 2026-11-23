@@ -30,7 +30,9 @@ from pathlib import Path
 # 敏感目录（目录前缀匹配，路径以 / 结尾形式）
 SENSITIVE_DIRS: list[str] = [
     "internal/",  # 内部文档 + 动态知识（真实表名/业务知识）
-    "docs/",  # 内部文档
+    # docs/ 内部文档默认不入库；唯一例外 docs/images/（README 截图，
+    # .gitignore 同源规则 !docs/images/）——2026-11-23 README 加 UI 实录图
+    "docs/",
     "output/",  # 管道交付物（真实表名与业务口径）
     "logs/",  # 运行日志
     "workspace/",  # 工作区文件
@@ -38,6 +40,12 @@ SENSITIVE_DIRS: list[str] = [
     ".cache/",  # 运行时缓存（真实表结构）
     ".deprecated/",  # 废弃迁移残留
     ".understand-anything/",  # 工具生成目录
+]
+
+# 敏感目录白名单（前缀放行，优先于 SENSITIVE_DIRS 判断——gitignore 的
+# 否定规则 pre-commit 侧必须显式镜像，否则 hook 与 .gitignore 打架）
+SENSITIVE_DIR_ALLOWLIST: list[str] = [
+    "docs/images/",  # README UI 实录截图（脱敏自查后入库）
 ]
 
 # 敏感文件（根目录全路径精确 或 文件名精确——防 src/foo/.env 之类漏网）
@@ -78,6 +86,11 @@ def find_violations(paths: list[str]) -> list[tuple[str, str]]:
 
 
 def _match(p: str) -> str | None:
+    # 白名单优先：README 截图等显式放行前缀（与 .gitignore !例外同源）
+    for a in SENSITIVE_DIR_ALLOWLIST:
+        prefix_a = a[:-1]
+        if p == prefix_a or p.startswith(prefix_a + "/"):
+            return None
     for d in SENSITIVE_DIRS:
         prefix = d[:-1]
         if p == prefix or p.startswith(prefix + "/"):

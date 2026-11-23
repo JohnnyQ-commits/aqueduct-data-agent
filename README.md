@@ -9,6 +9,14 @@
 
 [English](#overview) | [中文](#overview-zh)
 
+<img src="docs/images/web-run-detail.png" width="820" alt="Aqueduct Web UI: pipeline run detail — 7-phase stepper, deliverables viewer with markdown rendering" />
+
+*Web UI — pipeline run detail: requirement → 7-phase pipeline → 15 standardized deliverables, rendered in the browser.*
+
+<img src="docs/images/web-lineage.png" width="820" alt="Aqueduct Web UI: field-level lineage graph auto-generated from the ETL SQL" />
+
+*Web UI — field-level lineage graph, auto-generated from the ETL SQL (React Flow).*
+
 ---
 
 ## Overview
