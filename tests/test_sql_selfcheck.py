@@ -1290,9 +1290,7 @@ class TestFixPromptDdlContent:
             "metadata": {"requirement_name": "test_req", "output_dir": str(out_dir)},
             "errors": [],
             "artifacts": [],
-            "sql_content": (
-                "select * from dm_tc_waybillinfo.dwd_order_info where inc_day = '20260101'"
-            ),
+            "sql_content": ("select * from dw_demo.dwd_order_info where inc_day = '20260101'"),
             "_review_issues": [{"severity": "Critical", "message": "x"}],
             "_needs_fix_loop": True,
             "fix_iterations": 0,

@@ -506,7 +506,7 @@ class TestCheckTmpDatabase:
         assert "tmp_" in v.results[0]["message"]
 
     def test_create_table_tmp_db_ok(self):
-        """金样本真实模式：tmp_ + 业务库（tmp_dm_tc_waybillinfo），零误报。"""
+        """金样本真实模式：tmp_ + 业务库（tmp_dw_demo），零误报。"""
         v = Validator("")
         v.lines = [
             "create table tmp_dw_demo.tmp_base_$[time(yyyyMMdd,-1d)] stored as parquet as",
