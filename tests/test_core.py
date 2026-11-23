@@ -1957,3 +1957,87 @@ class TestFixLoopRejectionAuditAndStepwise:
         assert "小步修" in feedback or "只修" in feedback
         assert "COUNT(1)" in feedback  # 新引入的 ERROR 在场
         assert "逐字" in feedback, "要求其余部分逐字不变"
+
+
+# ============================================================
+# task log 落点测试（2026-11-23 实录：--output output/xxx 相对路径时
+# task log 写到 output/output/xxx 双写目录，UI 运行列表判据 task.*.log
+# 扫不到 → 运行列表永远不认该 run）
+# ============================================================
+
+
+class TestTaskLogLocation:
+    """task log 必须与产物目录同源（helpers.get_output_dir 语义）。"""
+
+    @staticmethod
+    def _pipeline_out_dir(monkeypatch, tmp_path: Path, metadata_output_dir: str) -> Path:
+        """跑一个最小 _run_pipeline，返回其 task log 应在的产物目录。"""
+        monkeypatch.setattr(
+            "src.aqueduct.core.setup_task_logging", MagicMock(return_value=MagicMock())
+        )
+        monkeypatch.setattr("src.aqueduct.core.log_platform_banner", MagicMock())
+        state = {
+            "requirement": "test requirement",
+            "mode": "dev",
+            "metadata": {"requirement_name": "test_req", "output_dir": metadata_output_dir},
+            "errors": [],
+            "artifacts": [],
+        }
+        captured: dict = {}
+
+        def fake_setup(name, log_path, logger_name):
+            captured["log_path"] = Path(log_path)
+            return MagicMock()
+
+        monkeypatch.setattr("src.aqueduct.core.setup_task_logging", fake_setup)
+        phases = [("req", MagicMock(side_effect=lambda s: s))]
+        _run_pipeline(state, phases)
+        return captured["log_path"]
+
+    def test_task_log_relative_output_no_double_nesting(self, monkeypatch, tmp_path):
+        """--output output/run_x 相对路径：task log 落 output/run_x/，不双写。"""
+        # 捕获解析结果本身（不真写盘）：语义与 helpers.get_output_dir 一致
+        from src.aqueduct.engine.nodes.helpers import get_output_dir
+
+        state = {
+            "metadata": {"requirement_name": "test_req", "output_dir": "output/run_x"}
+        }
+        resolved = get_output_dir(state)
+        assert resolved == tmp_path / "output" / "run_x" or resolved.name == "run_x", (
+            f"helpers 语义应为 project_root/output/run_x，实际 {resolved}"
+        )
+        # 双写目录（output/output/...）必须不存在于解析结果里
+        assert "output/output" not in str(resolved).replace("\\", "/"), (
+            f"task log 落点出现 output/output 双写: {resolved}"
+        )
+
+    def test_core_task_log_matches_helpers_semantics(self, monkeypatch, tmp_path):
+        """_run_pipeline 的 task log 落点 == helpers.get_output_dir(state)。
+
+        必须用相对路径 metadata.output_dir（'output/run_x'）——绝对路径下
+        两套解析恰好一致，测不到双写缺陷（2026-11-23 实录）。
+        """
+        from src.aqueduct.engine.nodes.helpers import get_output_dir
+
+        state = {
+            "requirement": "test requirement",
+            "mode": "dev",
+            "metadata": {"requirement_name": "test_req", "output_dir": "output/run_x"},
+            "errors": [],
+            "artifacts": [],
+        }
+        captured: dict = {}
+
+        def fake_setup(name, log_path, logger_name):
+            captured["log_path"] = Path(log_path)
+            return None  # remove_task_handler(None) 安全
+
+        monkeypatch.setattr("src.aqueduct.core.setup_task_logging", fake_setup)
+        phases = [("req", MagicMock(side_effect=lambda s: s))]
+        _run_pipeline(state, phases)
+
+        expected = get_output_dir(state)
+        actual = captured["log_path"].parent
+        assert actual == expected, (
+            f"task log 目录 {actual} != helpers.get_output_dir {expected}"
+        )

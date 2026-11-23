@@ -604,14 +604,12 @@ def _run_pipeline(
 
     # 设置任务级日志（不创建目录，FileHandler 在目录不存在时优雅降级）
     req_name = state.get("metadata", {}).get("requirement_name", "unknown")
-    metadata = state.get("metadata", {})
-    output_dir_name = metadata.get("output_dir") or req_name
-    from .config.settings import get_settings
+    # 落点与产物目录同源（helpers.get_output_dir）——2026-11-23 实录：
+    # 此处自行拼接 project_root/"output"/相对路径，--output output/x 时
+    # 双写 output/output/x，UI 运行列表按 task.*.log 判据永远不认该 run
+    from .engine.nodes.helpers import get_output_dir
 
-    settings = get_settings()
-    out_dir = Path(output_dir_name)
-    if not out_dir.is_absolute():
-        out_dir = settings.project_root / "output" / out_dir
+    out_dir = get_output_dir(state)
     log_file_path = out_dir / f"task.{datetime.now():%Y-%m-%d}.log"
     task_handler = setup_task_logging(
         req_name, log_file_path, logger_name=__name__.split(".", 1)[0]
@@ -709,8 +707,10 @@ def _run_pipeline(
 
         # 审查→修复回环
         if phase_name == "review" and state.get("_needs_fix_loop"):
+            from .config.settings import get_settings
+
             fix_iterations = state.get("fix_iterations", 0)
-            max_fix_iterations = settings.max_fix_iterations
+            max_fix_iterations = get_settings().max_fix_iterations
             if fix_iterations >= max_fix_iterations:
                 logger.warning(
                     "[task=%s] 修复循环: 已达最大迭代次数 %d/%d，跳过回环，继续后续阶段",
