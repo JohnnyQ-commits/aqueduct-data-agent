@@ -12,6 +12,7 @@ from src.aqueduct.utils.domain_extract import (
     extract_entities_from_ddl,
     extract_filter_rules,
     extract_metrics_from_sql,
+    extract_relationships_from_sql,
     load_domain_dict,
     merge_domain_updates,
     save_domain_dict,
@@ -337,3 +338,77 @@ class TestHelpers:
         # pos 3 = '(', pos 7 = '(', pos 11 = ')', pos 15 = ')'
         assert _find_matching_paren(text, 3) == 15  # 外层 (
         assert _find_matching_paren(text, 7) == 11  # 内层 (
+
+
+class TestExtractRelationshipsFromSQL:
+    """JOIN 表对 → erDiagram 关系线（2026-11-23 知识库页实录：run 沉淀域
+    relationships 恒 0，ER 图只有孤立实体框——此前无关系提取函数）。"""
+
+    def test_simple_join(self):
+        sql = """
+        insert overwrite table dw_demo.dws_order_daily_stat_di
+        select a.order_id, b.user_name
+        from dw_demo.dwd_order_info_di a
+        join dw_demo.dim_user_info_di b on a.user_id = b.user_id
+        """
+        rels = extract_relationships_from_sql(sql)
+        assert len(rels) == 1
+        r = rels[0]
+        assert {r["from"], r["to"]} == {"OrderInfo", "UserInfo"}
+        assert r["condition"] == "a.user_id = b.user_id"
+        assert r["cardinality"] == "N:1"
+
+    def test_multiple_joins_dedup(self):
+        sql = """
+        from dw_demo.dwd_order_info_di a
+        join dw_demo.dim_user_info_di b on a.user_id = b.user_id
+        join dw_demo.dim_user_info_di c on a.user_id = c.user_id
+        """
+        rels = extract_relationships_from_sql(sql)
+        # 同表两别名 → 两组关系但 to 相同；b/c 与 a 两对，去重后 2 条
+        assert len(rels) == 2
+        assert all(r["to"] == "UserInfo" for r in rels)
+
+    def test_derived_table_excluded(self):
+        sql = """
+        from (
+            select order_id from dw_demo.dwd_order_info_di
+        ) t
+        join dw_demo.dim_user_info_di u on t.order_id = u.user_id
+        """
+        rels = extract_relationships_from_sql(sql)
+        # 派生表 t 的表名位是括号，不进 refs → 只剩 u 一方，无关系
+        assert rels == []
+
+    def test_select_expression_condition_not_matched(self):
+        sql = """
+        from dw_demo.dwd_order_info_di a
+        join dw_demo.dim_user_info_di b on a.user_id = b.user_id
+        """
+        # SELECT 区里的别名等式（非 JOIN ON）不该生成第二组关系——条件按
+        # 别名对归并，同对同条件只一条
+        sql2 = sql + "\nselect case when a.x = b.y then 1 else 0 end as flag"
+        assert extract_relationships_from_sql(sql) == extract_relationships_from_sql(sql2)
+
+    def test_comment_lines_ignored(self):
+        sql = "-- from dw_demo.dwd_fake_table_di f\nfrom dw_demo.dwd_order_info_di a"
+        assert extract_relationships_from_sql(sql) == []
+
+    def test_single_ref_no_relationship(self):
+        assert extract_relationships_from_sql("from dw_demo.dwd_order_info_di a") == []
+
+    def test_self_join_skipped(self):
+        sql = """
+        from dw_demo.dwd_order_info_di a
+        join dw_demo.dwd_order_info_di b on a.pid = b.order_id
+        """
+        # 自 JOIN 同一实体 → 归一后 a==b，跳过（erDiagram 自环无意义）
+        assert extract_relationships_from_sql(sql) == []
+
+    def test_report_pipeline_wiring(self):
+        """_update_domain_json 接线：SQL 含 JOIN 时 updates 带 relationships。"""
+        from src.aqueduct.engine.nodes.report import _update_domain_json
+        import inspect
+
+        src = inspect.getsource(_update_domain_json)
+        assert "extract_relationships_from_sql" in src

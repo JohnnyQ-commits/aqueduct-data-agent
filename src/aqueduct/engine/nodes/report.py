@@ -848,6 +848,7 @@ def _update_domain_json(state: WorkflowState) -> None:
         extract_entities_from_ddl,
         extract_filter_rules,
         extract_metrics_from_sql,
+        extract_relationships_from_sql,
         load_domain_dict,
         merge_domain_updates,
         save_domain_dict,
@@ -908,6 +909,13 @@ def _update_domain_json(state: WorkflowState) -> None:
             filter_rules = extract_filter_rules(sql)
             if filter_rules:
                 updates["filter_rules"] = filter_rules
+            # JOIN 表对 → erDiagram 关系线（2026-11-23 知识库页实录：run 沉淀
+            # 域 relationships 恒 0，ER 图只有孤立实体框没有线——此前根本
+            # 没有关系提取函数，merge 的 relationships 分支是死代码）
+            rels = extract_relationships_from_sql(sql)
+            if rels:
+                updates["relationships"] = rels
+                logger.info("[task=%s] 从 SQL 提取 %d 条表关系", req_name, len(rels))
 
         if not updates:
             logger.debug("[task=%s] 未提取到任何数据，跳过 domain.json 更新", req_name)

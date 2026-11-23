@@ -230,7 +230,63 @@ def extract_filter_rules(sql: str) -> dict[str, dict[str, Any]]:
     return rules
 
 
-# ── 合并逻辑 ─────────────────────────────────────────────────
+# JOIN 表对：from/join 后的表名（标识符.标识符或裸标识符——子查询派生表
+# `) 别名` 形态的表名位是括号，天然不匹配）
+_RE_JOIN_PAIR = re.compile(
+    r"\b(?:from|join)\s+`?([\w]+(?:\.[\w]+){0,2})`?\s+(?:as\s+)?`?(\w+)`?",
+    re.IGNORECASE,
+)
+
+
+def extract_relationships_from_sql(sql: str) -> list[dict[str, Any]]:
+    """从 SQL 的 FROM/JOIN 子句提取表间关系（erDiagram 关系线数据源）。
+
+    实体名走 _to_entity_name 归一（与 extract_entities_from_ddl 的实体键
+    同一形态，mermaid ER 图才能连上）；子查询派生表/CTE 别名天然排除
+    （表名位必须是标识符）；同表自 JOIN 与 A→B/B→A 重复去重。
+
+    Returns:
+        ``[{"from": A, "to": B, "cardinality": "N:1", "condition": "a.x = b.y"}]``
+    """
+    stripped = re.sub(r"--[^\n]*", "", sql)  # 剥注释防 "-- from xx" 假触发
+    refs: list[tuple[str, str]] = []  # (表名/库限定, 别名)
+    for m in _RE_JOIN_PAIR.finditer(stripped):
+        refs.append((m.group(1), m.group(2)))
+    if len(refs) < 2:
+        return []
+
+    # JOIN ON 等式只认 on 上下文——SELECT 区的 `case when a.x = b.y` 同形态
+    # 表达式不是关系（2026-11-23 测试实录：全局搜等式误报第二组关系）。
+    # 按 on 关键词切段，等式仅在 on 段内找。
+    rels: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for seg in re.split(r"\bon\b", stripped, flags=re.IGNORECASE)[1:]:  # [0]=on 前的 FROM 区
+        # on 段止于下一个 join/from 或子句关键词（where/select/group/order/union…）
+        seg = re.split(
+            r"\b(?:join|from|where|select|group\s+by|order\s+by|union|minus|except|intersect)\b",
+            seg,
+            flags=re.IGNORECASE,
+        )[0]
+        for m in re.finditer(
+            r"`?(\w+)`?\s*\.\s*`?(\w+)`?\s*=\s*`?(\w+)`?\s*\.\s*`?(\w+)`?", seg
+        ):
+            la, lf, ra, rf = m.groups()
+            cond = f"{la}.{lf} = {ra}.{rf}"
+            # 条件两侧别名必须都在 FROM/JOIN 引用里（on 段内也可能有非关系等式）
+            left_ref = next((t for t, al in refs if al == la), None)
+            right_ref = next((t for t, al in refs if al == ra), None)
+            if left_ref is None or right_ref is None or left_ref == right_ref:
+                continue
+            a, b = _to_entity_name(left_ref.split(".")[-1]), _to_entity_name(right_ref.split(".")[-1])
+            if a == b:
+                continue
+            key = (a, b, cond)
+            rkey = (b, a, f"{ra}.{rf} = {la}.{lf}")
+            if key in seen or rkey in seen:
+                continue
+            seen.add(key)
+            rels.append({"from": a, "to": b, "cardinality": "N:1", "condition": cond})
+    return rels
 
 
 def merge_domain_updates(existing: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
