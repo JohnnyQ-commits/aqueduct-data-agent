@@ -241,3 +241,6 @@ details.req-src summary:hover { color: var(--text); }
 .kb-stats .kb-ver { color: var(--accent); }
 .kb-detail-grid { display: grid; grid-template-columns: 320px 1fr; gap: 14px; align-items: start; }
 @media (max-width: 900px) { .kb-detail-grid { grid-template-columns: 1fr; } }
+/* 知识库详情页挂载期间解除全局 1200px 限宽——md 渲染区/ER 图/宽表吃满
+   可用宽度（2026-11-23 用户实录：宽屏右侧大片空白）；列表页保持阅读限宽 */
+.content-wide { max-width: none; }

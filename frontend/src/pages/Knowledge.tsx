@@ -4,6 +4,18 @@ import { api } from "../api/client";
 import type { KnowledgeDomainDetail, KnowledgeDomainSummary } from "../types";
 import MarkdownView from "../components/MarkdownView";
 
+/** 详情页挂载期间解除全局 1200px 限宽（md 渲染区/ER 图/宽表吃满可用宽度，
+ * 2026-11-23 用户实录：宽屏右侧大片空白）；卸载恢复，列表页不受影响。 */
+function useWideLayout() {
+  useEffect(() => {
+    const el = document.querySelector(".content");
+    if (el) el.classList.add("content-wide");
+    return () => {
+      el?.classList.remove("content-wide");
+    };
+  }, []);
+}
+
 /** 来源徽标：sample = 开源示例域，run = 管道沉淀域。 */
 function SourceBadge({ source }: { source: "sample" | "run" }) {
   return (
@@ -44,6 +56,7 @@ export function DomainDetail({ id }: { id: string }) {
   const [detail, setDetail] = useState<KnowledgeDomainDetail | null>(null);
   const [md, setMd] = useState<string | null>(null);
   const [err, setErr] = useState("");
+  useWideLayout();
 
   useEffect(() => {
     setDetail(null);
@@ -65,7 +78,7 @@ export function DomainDetail({ id }: { id: string }) {
 
   const runs = detail.referenced_by_runs ?? [];
   return (
-    <div>
+    <div className="kb-wide">
       <div className="list-head">
         <Link to="/knowledge" className="rmeta">← 知识库</Link>
         <h2>{detail.name}</h2>
