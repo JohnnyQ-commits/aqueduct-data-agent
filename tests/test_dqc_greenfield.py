@@ -1,6 +1,6 @@
 """DQC greenfield 验证路径——目标表未建时临时表物化 + UNVERIFIED 分类。
 
-2026-10-29 UI 首跑实录：合成需求目标表 dm_tc_waybillinfo.dws_dept_waybill_daily_di
+2026-10-29 UI 首跑实录：合成需求目标表 dw_demo.dws_dept_waybill_daily_di
 不在平台（greenfield），20 个 DQC 用例 19 个死 Table not found——全是「未验证」
 而非质量 FAIL，仪表盘红成一片信息量为零（run10b 限流 18 连死同族问题）。
 
@@ -23,13 +23,13 @@ from src.aqueduct.engine.nodes.dqc import (
     _temp_table_name,
 )
 
-_TARGET = "dm_tc_waybillinfo.dws_dept_waybill_daily_di"
+_TARGET = "dw_demo.dws_dept_waybill_daily_di"
 
-_ETL = """insert overwrite table dm_tc_waybillinfo.dws_dept_waybill_daily_di partition(inc_day)
+_ETL = """insert overwrite table dw_demo.dws_dept_waybill_daily_di partition(inc_day)
 select
     coalesce(p.dept_code, k.dept_code) as dept_code,
     dim.dept_name
-from dm_tc_waybillinfo.dwd_deliver_waybill_info_dtl_di p
+from dw_demo.dwd_deliver_waybill_info_dtl_di p
 ;
 """
 
@@ -37,17 +37,17 @@ from dm_tc_waybillinfo.dwd_deliver_waybill_info_dtl_di p
 _ETL_MULTI = (
     _ETL
     + """
-insert overwrite table dm_tc_waybillinfo.ads_dept_waybill_weekly partition(inc_day)
-select dept_code, sum(pickup_cnt) from dm_tc_waybillinfo.dws_dept_waybill_daily_di
+insert overwrite table dw_demo.ads_dept_waybill_weekly partition(inc_day)
+select dept_code, sum(pickup_cnt) from dw_demo.dws_dept_waybill_daily_di
 group by dept_code
 ;
 """
 )
 
 # 带调度参数哨兵的 ETL（生产实证第二轮：CTAS 不替换 ${bizdate} 直接编译死）
-_ETL_BIZ = """insert overwrite table dm_tc_waybillinfo.dws_dept_waybill_daily_di partition(inc_day)
+_ETL_BIZ = """insert overwrite table dw_demo.dws_dept_waybill_daily_di partition(inc_day)
 select coalesce(p.dept_code, k.dept_code) as dept_code
-from dm_tc_waybillinfo.dwd_deliver_waybill_info_dtl_di p
+from dw_demo.dwd_deliver_waybill_info_dtl_di p
 where p.inc_day = '${bizdate}'
 ;
 """
@@ -55,7 +55,7 @@ where p.inc_day = '${bizdate}'
 
 class TestTempTableHelpers:
     def test_temp_table_name_qualified(self):
-        assert _temp_table_name(_TARGET) == "tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di"
+        assert _temp_table_name(_TARGET) == "tmp_dw_demo.dws_dept_waybill_daily_di"
 
     def test_temp_table_name_bare_fallback(self):
         assert _temp_table_name("dws_x") == "tmp__direct.dws_x"
@@ -122,20 +122,16 @@ class TestTempTableCtasSql:
 left join dim.dim_dept_info_df d on t.dept_code = d.dept_code
 union all
 select dept_code from dws_dept_waybill_daily_di"""
-        rewritten = _rewrite_sql_target(
-            sql, _TARGET, "tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di"
-        )
+        rewritten = _rewrite_sql_target(sql, _TARGET, "tmp_dw_demo.dws_dept_waybill_daily_di")
         # 原名作为独立表引用必须消失（tmp_ 前缀产物天然含原子串，按引用形态断言）
-        assert "from dm_tc_waybillinfo.dws_dept_waybill_daily_di" not in rewritten
+        assert "from dw_demo.dws_dept_waybill_daily_di" not in rewritten
         assert "from dws_dept_waybill_daily_di" not in rewritten
-        assert rewritten.count("tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di") == 2
+        assert rewritten.count("tmp_dw_demo.dws_dept_waybill_daily_di") == 2
         assert "dim.dim_dept_info_df" in rewritten, "其他表不受影响"
 
     def test_rewrite_sql_target_does_not_touch_other_tables(self):
-        sql = "select count(*) from dm_tc_waybillinfo.dws_dept_waybill_daily_x"
-        rewritten = _rewrite_sql_target(
-            sql, _TARGET, "tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di"
-        )
+        sql = "select count(*) from dw_demo.dws_dept_waybill_daily_x"
+        rewritten = _rewrite_sql_target(sql, _TARGET, "tmp_dw_demo.dws_dept_waybill_daily_di")
         assert "dws_dept_waybill_daily_x" in rewritten
 
 
@@ -170,14 +166,14 @@ from src.aqueduct.engine.nodes.dqc import _auto_execute_dqc  # noqa: E402
 _DQC_SQL = """\
 -- [唯一性-主键重复] 检查主键是否重复
 select dept_code, count(*) as cnt
-from dm_tc_waybillinfo.dws_dept_waybill_daily_di
+from dw_demo.dws_dept_waybill_daily_di
 group by dept_code
 having count(*) > 1
 ;
 -- 预期: 0 行
 
 -- [边界值-负数] 计数指标无负值
-select count(*) as bad from dm_tc_waybillinfo.dws_dept_waybill_daily_di
+select count(*) as bad from dw_demo.dws_dept_waybill_daily_di
 where pickup_waybill_cnt < 0
 ;
 -- 预期: 0
@@ -293,9 +289,7 @@ class TestAutoExecuteGreenfield:
         # CTAS 物化（Phase4 SELECT 体）+ 前后 drop 清理
         creates = [s for s in executor.executed if s.lower().startswith("create table")]
         assert len(creates) == 1
-        assert creates[0].startswith(
-            "create table tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di as"
-        )
+        assert creates[0].startswith("create table tmp_dw_demo.dws_dept_waybill_daily_di as")
         assert "dwd_deliver_waybill_info_dtl_di" in creates[0]
         # CTAS 大表物化超 5 分钟默认轮询（生产实证 run12 8800 万行 336.9s 超时）
         # ——CTAS 单独用 120 attempts = 10 分钟（探查通道同款）
@@ -310,9 +304,7 @@ class TestAutoExecuteGreenfield:
         assert executor.executed[-1].lower().startswith("drop table if exists tmp_")
 
         # 用例改指临时表
-        assert all(
-            "tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di" in s for s in executor.batch_sqls[0]
-        )
+        assert all("tmp_dw_demo.dws_dept_waybill_daily_di" in s for s in executor.batch_sqls[0])
         assert state["dqc_verification_mode"] == "临时表"
         assert all(m["status"] == "PASS" for m in state["dqc_results"])
 
@@ -360,11 +352,11 @@ class TestReportUnverified:
             merged,
             batch,
             mode="临时表",
-            temp_table="tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di",
+            temp_table="tmp_dw_demo.dws_dept_waybill_daily_di",
         )
         assert "1 PASS / 1 FAIL / 1 UNVERIFIED" in report
         assert "UNVERIFIED（目标表未建，语义未行使）" in report
-        assert "tmp_dm_tc_waybillinfo.dws_dept_waybill_daily_di" in report, "诚实性声明含临时表名"
+        assert "tmp_dw_demo.dws_dept_waybill_daily_di" in report, "诚实性声明含临时表名"
         assert "CTAS" in report
 
     def test_report_legacy_entries_fallback_to_success_flag(self):
