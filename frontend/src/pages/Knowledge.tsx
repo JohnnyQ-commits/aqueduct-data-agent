@@ -96,7 +96,7 @@ export function DomainDetail({ id }: { id: string }) {
           </div>
           <div className="rmeta">更新于 {fmtTime(detail.updated_at)}</div>
         </div>
-        <div className="panel" style={{ padding: 16, minHeight: 200 }}>
+        <div className="panel md-view" style={{ padding: 16, minHeight: 200 }}>
           {md ? (
             <MarkdownView text={md} />
           ) : (

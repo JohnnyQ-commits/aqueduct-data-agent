@@ -32,7 +32,13 @@ def _generate_mermaid_er(domain: dict) -> str:
         mermaid.append(f"    {ent_name} {{")
         pk = ent_info.get("primary_key", "")
         if pk:
-            mermaid.append(f"        string {pk} PK")
+            # 复合主键形态：domain.json 里存表达式（"emp_code + vehicle_code +
+            # inc_day"），erDiagram 属性名不允许 `+`（2026-11-23 实录：vehicle
+            # 域 7 处复合键直接渲染 Syntax error 炸弹）——拆成多行逐列标 PK。
+            # 单键原样保留。
+            cols = [c.strip() for c in pk.split("+") if c.strip()] if "+" in pk else [pk]
+            for col in cols:
+                mermaid.append(f"        string {col} PK")
         mermaid.append("    }")
 
     cardinality_map = {

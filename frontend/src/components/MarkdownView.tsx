@@ -14,6 +14,9 @@ function loadMermaid() {
         startOnLoad: false,
         theme,
         securityLevel: "strict",
+        // 渲染失败不把 "Syntax error in text" 炸弹 SVG 插进 DOM——走下方
+        // catch 回退分支保留源码文本（2026-11-23 vehicle 域 ER 图实录）。
+        suppressErrorRendering: true,
       });
       mermaidTheme = theme;
       return m.default;
