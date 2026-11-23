@@ -453,3 +453,57 @@ class TestCosineSimilarity:
         assert len(result) == 3
         # 第一个结果的相似度应 >= 第二个
         assert result[0][1] >= result[1][1]
+
+
+class TestMatchDomainAttributeCap:
+    """召回打分属性封顶（召回闭环刀，域合并 TODO 672 后续）。
+
+    实录：需求"网点每日收派件汇总报表开发"本应命中「网点每日收派件汇总」
+    域（name 全词命中），却被「电商人员任务管理」域压过——后者 8 个属性
+    description 都写了"网点编码/网点名称"，"网点"一词按属性数线性累加
+    （16 分）淹没 name 专有命中（12 分）。通用词属性命中必须封顶：
+    每关键词在属性层最多计 2 分，内容信号不淹没身份信号。
+    """
+
+    @staticmethod
+    def _store_with(cap_free=None):
+        from src.aqueduct.memory.store import MemoryStore
+
+        return MemoryStore(domains_dir=Path("nonexistent"), dynamic_dir=Path("nonexistent"))
+
+    def _make_domain(self, name: str, desc: str, attrs: list[tuple[str, str]]):
+        from src.aqueduct.memory.domain import Attribute, DomainModel, Entity
+
+        entity = Entity(
+            primary_key="id",
+            source="db.t",
+            attributes=[Attribute(name=n, type="string", description=d) for n, d in attrs],
+            description="",
+        )
+        return DomainModel(
+            domain_id=name,
+            name=name,
+            version="1.0.0",
+            description=desc,
+            entities={"e1": entity},
+        )
+
+    def test_generic_attr_word_cannot_outweigh_name_match(self):
+        """8 个属性都含"网点"≠ 8×2 分——封顶后不超过 name 全词命中域。"""
+        store = self._store_with()
+        # 竞争域：name 与需求无关，但 8 个属性描述都含"网点"
+        rival = self._make_domain(
+            "rival_task",
+            "任务管理域",
+            [(f"col{i}", f"网点编码字段{i}") for i in range(8)],
+        )
+        # 目标域：name = 需求核心词"网点每日收派件汇总"
+        target = self._make_domain(
+            "网点每日收派件汇总",
+            "网点粒度汇总",
+            [("dept_code", "网点编码")],
+        )
+        kws = store._extract_keywords("网点每日收派件汇总报表开发".lower())
+        s_rival = store._score_domain(rival, kws)
+        s_target = store._score_domain(target, kws)
+        assert s_target > s_rival, f"目标域 {s_target:.2f} 应压过属性刷分域 {s_rival:.2f}"

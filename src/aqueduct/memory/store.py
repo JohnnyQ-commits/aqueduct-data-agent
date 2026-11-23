@@ -309,13 +309,28 @@ class MemoryStore:
                 if kw in entity_text:
                     total_matches += 2
 
-        # 3. 属性名匹配（权重 1x）
+        # 3. 属性名匹配（权重 1x，每关键词封顶 2 分——召回闭环刀）
+        # 实录：staff_task 域 8 个属性 description 都含"网点编码"，"网点"
+        # 一词按属性数线性累加 8 分，压过 name 全词命中的目标域（12 分）。
+        # 属性是内容信号，不淹没身份信号——每 kw 属性层命中数封顶 2。
         for entity in domain.entities.values():
             for attr in entity.attributes:
                 attr_text = f"{attr.name} {attr.description}".lower()
                 for kw in keywords:
                     if kw in attr_text:
                         total_matches += 1
+
+        # 每关键词属性层命中数封顶 2：重算超出部分扣回
+        kw_attr_hits: dict[str, int] = {}
+        for entity in domain.entities.values():
+            for attr in entity.attributes:
+                attr_text = f"{attr.name} {attr.description}".lower()
+                for kw in keywords:
+                    if kw in attr_text:
+                        kw_attr_hits[kw] = kw_attr_hits.get(kw, 0) + 1
+        for hits in kw_attr_hits.values():
+            if hits > 2:
+                total_matches -= hits - 2
 
         # 4. 指标名匹配（权重 2x）
         for metric in domain.metrics.values():
