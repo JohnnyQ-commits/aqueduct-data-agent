@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -25,6 +26,141 @@ _CHECKPOINT = ".pipeline_manifest.json"
 def get_output_dir() -> Path:
     """产物根目录（测试注入点）。"""
     return get_settings().output_dir
+
+
+# ---------------------------------------------------------------------------
+# 知识库扫描（知识库页 v1，2026-11-16 设计文档
+# docs/superpowers/specs/2026-11-16-knowledge-page-design.md）
+# ---------------------------------------------------------------------------
+
+# semantic-model.md 里 mermaid 代码块标记（has_er 判据之一）
+_MD_MERMAID_MARK = "```mermaid"
+
+
+def _domain_dirs() -> list[tuple[Path, str]]:
+    """双知识域目录及来源标签：[(sample_dir, "sample"), (run_dir, "run")]。
+
+    目录语义与 settings/report.py 一致：knowledge_dir 即 sample 域集合；
+    dynamic_knowledge_dir 本身是 internal/knowledge，域集合在其 domains/ 子目录。
+    """
+    from ..config.settings import get_settings
+
+    st = get_settings()
+    dirs: list[tuple[Path, str]] = []
+    if st.knowledge_dir.is_dir():
+        dirs.append((st.knowledge_dir, "sample"))
+    run_dir = st.dynamic_knowledge_dir / "domains"
+    if run_dir.is_dir():
+        dirs.append((run_dir, "run"))
+    return dirs
+
+
+def _find_domain_dir(domain_id: str) -> tuple[Path, str] | None:
+    """按 id 在双目录查域目录（sample 优先）；防穿越：id 剥离路径成分后必须
+    与目录名完全相等。"""
+    for base, source in _domain_dirs():
+        cand = (base / domain_id).resolve()
+        if not cand.is_relative_to(base.resolve()) or not cand.is_dir():
+            continue
+        return cand, source
+    return None
+
+
+def _load_domain_json(domain_dir: Path) -> dict | None:
+    """读 domain.json；不可解析返回 None（零误报：跳过该域）。"""
+    try:
+        data = json.loads((domain_dir / "domain.json").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or not data.get("domain_id"):
+        return None
+    return data
+
+
+def _count_field(v) -> int:
+    """entities/metrics/business_rules 计数：dict/list 取 len，缺失/异常记 0。"""
+    return len(v) if isinstance(v, (dict, list)) else 0
+
+
+def scan_knowledge_domains() -> list[dict]:
+    """双知识目录域清单派生（sample 优先 / mtime 降序 / 不可解析跳过）。"""
+    merged: dict[str, dict] = {}
+    for base, source in _domain_dirs():
+        for domain_dir in sorted(base.glob("*/")):
+            data = _load_domain_json(domain_dir)
+            if data is None:
+                continue
+            domain_id = str(data.get("domain_id"))
+            if domain_id in merged:
+                continue  # sample 优先：后扫的 run 侧同名跳过
+            md_path = domain_dir / "semantic-model.md"
+            has_er = bool(data.get("relationships")) or (
+                md_path.exists()
+                and _MD_MERMAID_MARK in md_path.read_text(encoding="utf-8", errors="replace")
+            )
+            merged[domain_id] = {
+                "id": domain_id,
+                "name": str(data.get("name") or domain_id),
+                "description": str(data.get("description") or ""),
+                "version": str(data.get("version") or ""),
+                "source": source,
+                "entity_count": _count_field(data.get("entities")),
+                "metric_count": _count_field(data.get("metrics")),
+                "rule_count": _count_field(data.get("business_rules")),
+                "updated_at": datetime.fromtimestamp(
+                    (domain_dir / "domain.json").stat().st_mtime, tz=timezone.utc
+                ).isoformat(),
+                "has_er": has_er,
+            }
+    return sorted(merged.values(), key=lambda d: d["updated_at"], reverse=True)
+
+
+def knowledge_domain_detail(domain_id: str) -> dict | None:
+    """单域结构化全量 + 溯源（referenced_by_runs / semantic_md_available）。"""
+    found = _find_domain_dir(domain_id)
+    if found is None:
+        return None
+    domain_dir, source = found
+    data = _load_domain_json(domain_dir)
+    if data is None:
+        return None
+    md_path = domain_dir / "semantic-model.md"
+    return {
+        "id": str(data.get("domain_id") or domain_id),
+        "name": str(data.get("name") or domain_id),
+        "description": str(data.get("description") or ""),
+        "version": str(data.get("version") or ""),
+        "source": source,
+        "entities": data.get("entities") or {},
+        "metrics": data.get("metrics") or {},
+        "business_rules": data.get("business_rules") or [],
+        "axioms": data.get("axioms") or [],
+        "filter_rules": data.get("filter_rules") or [],
+        "hierarchy": data.get("hierarchy") or {},
+        "relationships": data.get("relationships") or [],
+        "referenced_by_runs": sorted(
+            d.name for d in get_output_dir().iterdir() if d.is_dir() and d.name == domain_id
+        )
+        if get_output_dir().is_dir()
+        else [],
+        "semantic_md_available": md_path.exists(),
+        "has_er": bool(data.get("relationships"))
+        or (
+            md_path.exists()
+            and _MD_MERMAID_MARK in md_path.read_text(encoding="utf-8", errors="replace")
+        ),
+    }
+
+
+def knowledge_semantic_md(domain_id: str) -> str | None:
+    """单域 semantic-model.md 全文；域或文档缺失返回 None。"""
+    found = _find_domain_dir(domain_id)
+    if found is None:
+        return None
+    md_path = found[0] / "semantic-model.md"
+    if not md_path.exists():
+        return None
+    return md_path.read_text(encoding="utf-8")
 
 
 def derive_run_name(requirement_text: str) -> str:

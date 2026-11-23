@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 
 from . import registry as reg
 from .schemas import (
@@ -273,3 +273,32 @@ def lineage(name: str) -> LineagePayload:
         source_tables=list(parser.source_tables or []),
         field_lineage=[LineageField(**f) for f in parser.field_lineage],
     )
+
+
+# ---------------------------------------------------------------------------
+# 知识库页 v1（只读浏览器）——2026-11-16 设计文档
+# docs/superpowers/specs/2026-11-16-knowledge-page-design.md
+# ---------------------------------------------------------------------------
+
+
+@router.get("/knowledge")
+def knowledge_list() -> list[dict]:
+    """域清单：双知识目录合并派生（sample 优先 / mtime 降序 / 不可解析跳过）。"""
+    return reg.scan_knowledge_domains()
+
+
+@router.get("/knowledge/{domain_id}")
+def knowledge_detail(domain_id: str) -> dict:
+    body = reg.knowledge_domain_detail(domain_id)
+    if body is None:
+        raise HTTPException(404, "knowledge domain not found")
+    return body
+
+
+@router.get("/knowledge/{domain_id}/semantic-model.md")
+def knowledge_semantic_md(domain_id: str) -> PlainTextResponse:
+    """单域 semantic-model.md 全文（mermaid ER 图直接由前端 md 渲染）。"""
+    text = reg.knowledge_semantic_md(domain_id)
+    if text is None:
+        raise HTTPException(404, "semantic-model.md not found")
+    return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")

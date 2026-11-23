@@ -1,4 +1,11 @@
-import type { CurrentRun, LineagePayload, LogTail, RunSummary } from "../types";
+import type {
+  CurrentRun,
+  KnowledgeDomainDetail,
+  KnowledgeDomainSummary,
+  LineagePayload,
+  LogTail,
+  RunSummary,
+} from "../types";
 
 async function j<T>(resp: Response): Promise<T> {
   if (!resp.ok) {
@@ -51,4 +58,12 @@ export const api = {
         .map(encodeURIComponent)
         .join("/")}`,
     ).then((r) => r.text()),
+  knowledgeList: () => fetch("/api/knowledge").then((r) => j<KnowledgeDomainSummary[]>(r)),
+  knowledgeDetail: (id: string) =>
+    fetch(`/api/knowledge/${encodeURIComponent(id)}`).then((r) => j<KnowledgeDomainDetail>(r)),
+  knowledgeSemanticMd: (id: string) =>
+    fetch(`/api/knowledge/${encodeURIComponent(id)}/semantic-model.md`).then((r) => {
+      if (!r.ok) return null; // 无 md 是常态（404），不是错误
+      return r.text();
+    }),
 };

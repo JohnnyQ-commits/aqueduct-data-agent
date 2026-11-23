@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { NavLink, Route, Routes, useNavigate } from "react-router-dom";
+import { NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { api } from "./api/client";
 import RunList from "./pages/RunList";
 import CreateRun from "./pages/CreateRun";
 import RunDetail from "./pages/RunDetail";
+import KnowledgePage, { DomainDetail as KnowledgeDetailInner } from "./pages/Knowledge";
 
 /** 引擎状态点：当前运行状态映射颜色（原型 .s-status 形态）。 */
 function EngineStatus() {
@@ -45,6 +46,9 @@ export default function App() {
         <NavLink to="/" end className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
           <span>📋</span><span className="nav-label">运行记录</span>
         </NavLink>
+        <NavLink to="/knowledge" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
+          <span>📚</span><span className="nav-label">知识库</span>
+        </NavLink>
         <div className="s-foot">
           <EngineStatus />
           <ThemeToggle />
@@ -57,6 +61,8 @@ export default function App() {
             <Route path="/" element={<RunList />} />
             <Route path="/new" element={<CreateRun />} />
             <Route path="/run/:name" element={<RunDetail />} />
+            <Route path="/knowledge" element={<KnowledgePage />} />
+            <Route path="/knowledge/:id" element={<KnowledgeRoute />} />
           </Routes>
         </div>
       </main>
@@ -70,4 +76,11 @@ function ThemeToggle() {
       🌓<span className="nav-label"> 主题</span>
     </button>
   );
+}
+
+/** /knowledge/:id 路由解包： useParams id 可能 undefined，内聚处理。 */
+function KnowledgeRoute() {
+  const { id } = useParams();
+  if (!id) return <div className="panel" style={{ padding: 24 }}>缺少域 ID</div>;
+  return <KnowledgeDetailInner id={id} />;
 }

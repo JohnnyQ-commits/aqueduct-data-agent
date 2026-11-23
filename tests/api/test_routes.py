@@ -310,3 +310,15 @@ def test_artifact_put_updates_file(client, fresh_registry, tmp_path):
     with pytest.raises(HTTPException) as exc:
         _safe_run_dir("../outside")
     assert exc.value.status_code == 404
+
+
+def test_unknown_api_path_returns_404_json_not_spa(client):
+    """未知 /api/* 路径必须 404，不得回落 SPA index.html。
+
+    2026-11-23 知识库防穿越测试实录：SPA catch-all 把未匹配的 /api/* 路径
+    全部回 index.html（200 HTML）——404 被伪装成 200，测试与前端排障双重
+    误导（防穿越断言拿到的是 index.html 而非 404）。
+    """
+    r = client.get("/api/definitely_not_an_endpoint")
+    assert r.status_code == 404
+    assert "text/html" not in r.headers.get("content-type", "")
