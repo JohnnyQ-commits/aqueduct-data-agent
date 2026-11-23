@@ -464,3 +464,32 @@ class TestExecutionReportNoteCompression:
         report = _generate_dqc_execution_report(merged, {"total_time_ms": 100})
         row = next(ln for ln in report.splitlines() if "用例A" in ln)
         assert row.rstrip().endswith("| |") or row.rstrip().endswith("|  |")
+
+
+class TestDashboardGateVsMonitorClassification:
+    """质量仪表盘补全（TODO 256 剩余两项）：硬门禁/监控分类表 + 告警升级路径。
+
+    现状：接入调度说明有硬门禁/监控两分类的一句话，但缺 ①逐类别归类表
+    （唯一性/反证/一致性/边界=硬门禁，波动=监控——skill 蓝本口径）
+    ②告警升级路径（告警→值班→升级条件）。
+    """
+
+    def test_dashboard_has_gate_vs_monitor_table(self):
+        """逐类别「硬门禁 or 监控」归类表在场。"""
+        from src.aqueduct.engine.nodes.dqc import _generate_quality_dashboard
+
+        state = _make_state()
+        dashboard = _generate_quality_dashboard(state, _DQC_SQL)
+        assert "硬门禁" in dashboard
+        assert "监控" in dashboard
+        # 逐类别归类：四大确定性类别=硬门禁，波动=监控
+        assert "唯一性" in dashboard and "波动" in dashboard
+
+    def test_dashboard_has_alert_escalation_path(self):
+        """告警升级路径节在场（告警→处置→升级条件）。"""
+        from src.aqueduct.engine.nodes.dqc import _generate_quality_dashboard
+
+        state = _make_state()
+        dashboard = _generate_quality_dashboard(state, _DQC_SQL)
+        assert "告警升级" in dashboard, "缺告警升级路径节"
+        assert "升级" in dashboard
