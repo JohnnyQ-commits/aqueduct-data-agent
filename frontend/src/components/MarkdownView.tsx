@@ -39,7 +39,9 @@ export default function MarkdownView({ text }: { text: string }) {
     // marked 对 fence 语言标记也不一定输出 code class——直接按 pre 文本识别。
     const blocks = Array.from(el.querySelectorAll("pre")).filter((pre) => {
       const t = (pre.textContent ?? "").trim();
-      return /^(graph\s+(lr|tb|td|rl)|flowchart\s|sequencediagram|gantt|subgraph\s)/i.test(t);
+      // erDiagram：知识库页 semantic-model.md 的 ER 图形态（2026-11-23 实录：
+      // 只认 graph/flowchart 系导致 ER 图整块保持原始文本不渲染）
+      return /^(graph\s+(lr|tb|td|rl)|flowchart\s|sequencediagram|gantt|subgraph\s|erDiagram\b|classDiagram\b)/i.test(t);
     });
     if (blocks.length === 0) return;
     let cancelled = false;

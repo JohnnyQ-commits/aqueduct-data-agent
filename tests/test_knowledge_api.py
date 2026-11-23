@@ -116,6 +116,8 @@ class TestKnowledgeDetail:
         body = r.json()
         assert body["name"] == "网点每日收派件汇总"
         assert body["semantic_md_available"] is False
+        # 2026-11-23 实录：详情漏 updated_at（列表有），前端「更新于」渲染 NaN 空白
+        assert body["updated_at"]
 
     def test_detail_traversal_404(self, kb_client):
         client, _, _, _ = kb_client

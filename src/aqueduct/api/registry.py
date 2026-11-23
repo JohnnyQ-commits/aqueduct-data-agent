@@ -144,6 +144,9 @@ def knowledge_domain_detail(domain_id: str) -> dict | None:
         if get_output_dir().is_dir()
         else [],
         "semantic_md_available": md_path.exists(),
+        "updated_at": datetime.fromtimestamp(
+            (domain_dir / "domain.json").stat().st_mtime, tz=timezone.utc
+        ).isoformat(),
         "has_er": bool(data.get("relationships"))
         or (
             md_path.exists()
