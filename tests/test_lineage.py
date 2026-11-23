@@ -401,3 +401,36 @@ class TestLineageAliasResolution:
             assert by_target["dept_name"]["table"] == "dim.dim_dept_info_df"
         finally:
             path.unlink()
+
+
+class TestLineageTemplateContract:
+    """LineageTool markdown 模板升级（P2，TODO 245）：分节小表 + 语义标注。
+
+    实录：3 列单表在大 SQL（多源表 40+ 字段）下膨胀成 90 行平铺表格，
+    阅读视图无法按来源定位。改法（模板契约层，零代码改动）：
+    ① 字段映射按来源子查询/源表分节，每节一张小表
+    ② mermaid 节点带语义标签（TMP_ 前缀节点标 TMP 类样式）
+    ③ 表头 5 列：目标字段/来源表/来源字段/转换逻辑/备注
+    """
+
+    @staticmethod
+    def _tpl() -> str:
+        from src.aqueduct.config.settings import get_settings
+
+        return (get_settings().prompt_dir / "lineage.tpl.md").read_text(encoding="utf-8")
+
+    def test_template_has_grouped_table_instruction(self):
+        """模板含"按来源分节"指令与 5 列表头。"""
+        tpl = self._tpl()
+        assert "按来源" in tpl or "分节" in tpl, "须有分节指令"
+        assert "来源表" in tpl and "来源字段" in tpl, "5 列表头（来源表/来源字段分列）"
+
+    def test_template_has_tmp_style_annotation(self):
+        """模板含 TMP 节点语义标注指令（mermaid classDef/样式）。"""
+        tpl = self._tpl()
+        assert "classDef" in tpl or "TMP" in tpl, "mermaid TMP 节点语义标注"
+
+    def test_template_has_multi_target_note(self):
+        """多目标表（多 INSERT）按目标表分节。"""
+        tpl = self._tpl()
+        assert "多个目标表" in tpl or "多目标" in tpl or "每个目标表" in tpl
