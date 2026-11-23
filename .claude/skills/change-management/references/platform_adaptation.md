@@ -102,7 +102,7 @@ bdp-cli offline-task-operate publish --taskId <id> --applyReason "[CR-NNN] <原�
 | 6 | 交叉对账 | ADS 新字段 sum = 新 TMP 聚合表 sum，逐项相等 |
 | 7 | 越界样本 | ratio>1 计数（跨天出仓场景可少量存在，须知情） |
 
-抽样明细供业务方对账源头报表（如丰景台）。
+抽样明细供业务方对账源头报表（对账平台）。
 
 ## 7. 归档（Phase 6）
 

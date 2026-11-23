@@ -413,19 +413,14 @@ class TestFixLoopArtifactRefresh:
             "errors": [],
             "artifacts": [],
             # linter 1 Critical（SELECT *）；长度 >50 过 is_valid_sql 兜底
-            "sql_content": (
-                "select * from dm_tc_waybillinfo.dwd_order_info where inc_day = '20260101'"
-            ),
+            "sql_content": ("select * from dw_demo.dwd_order_info where inc_day = '20260101'"),
             "sql_file": sql_file,
             "_review_issues": [{"severity": "Critical", "message": "使用了 SELECT *"}],
             "_needs_fix_loop": True,
             "fix_iterations": 0,
         }
 
-    _FIXED_SQL = (
-        "select order_id, dept_code from dm_tc_waybillinfo.dwd_order_info "
-        "where inc_day = '20260101'"
-    )
+    _FIXED_SQL = "select order_id, dept_code from dw_demo.dwd_order_info where inc_day = '20260101'"
 
     @patch("src.aqueduct.engine.nodes.sql._auto_cost_estimate")
     @patch("src.aqueduct.engine.nodes.sql._auto_lineage_async")
@@ -437,7 +432,7 @@ class TestFixLoopArtifactRefresh:
         validation_result 更新、血缘/成本联动重跑。"""
         mock_llm.return_value = self._FIXED_SQL
         canonical = tmp_path / "Phase4-test_req.sql"
-        canonical.write_text("select * from dm_tc_waybillinfo.dwd_order_info", encoding="utf-8")
+        canonical.write_text("select * from dw_demo.dwd_order_info", encoding="utf-8")
         state = self._make_state(str(canonical), str(tmp_path))
 
         with patch("src.aqueduct.config.settings.get_settings") as mock_settings:
@@ -461,18 +456,15 @@ class TestFixLoopArtifactRefresh:
         不触发任何产物刷新。"""
         # 修前 1 Critical（裸除法）；修后 2 Critical（SELECT * + 裸除法）→ 回退
         _mock_llm.return_value = (
-            "select * from dm_tc_waybillinfo.dwd_order_info where a / b > 0 "
-            "and inc_day = '20260101'"
+            "select * from dw_demo.dwd_order_info where a / b > 0 and inc_day = '20260101'"
         )
         canonical = tmp_path / "Phase4-test_req.sql"
         canonical.write_text(
-            "select a / b from dm_tc_waybillinfo.dwd_order_info where inc_day = '20260101'",
+            "select a / b from dw_demo.dwd_order_info where inc_day = '20260101'",
             encoding="utf-8",
         )
         state = self._make_state(str(canonical), str(tmp_path))
-        state["sql_content"] = (
-            "select a / b from dm_tc_waybillinfo.dwd_order_info where inc_day = '20260101'"
-        )
+        state["sql_content"] = "select a / b from dw_demo.dwd_order_info where inc_day = '20260101'"
         state["_review_issues"] = [{"severity": "Critical", "message": "除法未保护"}]
 
         with patch("src.aqueduct.config.settings.get_settings") as mock_settings:

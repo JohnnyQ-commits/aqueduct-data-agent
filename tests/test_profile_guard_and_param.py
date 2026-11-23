@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from src.aqueduct.engine.nodes.requirement import _profile_source_tables
 
 SCHEMA_TEXT = (
-    "表: dm_tc_waybillinfo.dwd_pickup_waybill_info_dtl_di\n"
+    "表: dw_demo.dwd_pickup_waybill_info_dtl_di\n"
     "字段 (3 个):\n"
     "  - waybill_no (varchar) — 运单号\n"
     "  - hl_scene_type (string) — 场景类型\n"
@@ -24,7 +24,7 @@ SCHEMA_TEXT = (
 )
 
 REQUIREMENT = "统计收件运单数，散单判定以 hl_scene_type 实际枚举为准。"
-TABLE = "dm_tc_waybillinfo.dwd_pickup_waybill_info_dtl_di"
+TABLE = "dw_demo.dwd_pickup_waybill_info_dtl_di"
 
 
 class GuardedExecutor:
@@ -127,11 +127,11 @@ class TestTargetTableExcluded:
         state = {
             "requirement": REQUIREMENT,
             "table_schemas": {TABLE: SCHEMA_TEXT},
-            "target_table": "dm_tc_waybillinfo.dws_dept_waybill_daily_di",
+            "target_table": "dw_demo.dws_dept_waybill_daily_di",
         }
-        tables = [TABLE, "dm_tc_waybillinfo.dws_dept_waybill_daily_di"]
+        tables = [TABLE, "dw_demo.dws_dept_waybill_daily_di"]
         profiles = _profile_source_tables(state, tables)
-        assert "dm_tc_waybillinfo.dws_dept_waybill_daily_di" not in profiles
+        assert "dw_demo.dws_dept_waybill_daily_di" not in profiles
 
 
 class TestTrialParamSentinel:
@@ -210,12 +210,10 @@ class TestTargetTableBackticks:
         state = {
             "requirement": REQUIREMENT,
             "table_schemas": {TABLE: SCHEMA_TEXT},
-            "target_table": "`dm_tc_waybillinfo.dws_dept_waybill_daily_di`",
+            "target_table": "`dw_demo.dws_dept_waybill_daily_di`",
         }
-        profiles = _profile_source_tables(
-            state, [TABLE, "dm_tc_waybillinfo.dws_dept_waybill_daily_di"]
-        )
-        assert "dm_tc_waybillinfo.dws_dept_waybill_daily_di" not in profiles
+        profiles = _profile_source_tables(state, [TABLE, "dw_demo.dws_dept_waybill_daily_di"])
+        assert "dw_demo.dws_dept_waybill_daily_di" not in profiles
 
 
 class TestLatestPartitionWindowed:

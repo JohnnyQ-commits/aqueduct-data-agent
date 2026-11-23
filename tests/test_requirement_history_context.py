@@ -127,21 +127,21 @@ class TestNodeHistoryWiring:
     def test_history_injected_when_domain_empty(self):
         """domain_context 为空 → 按需求源表检索历史沉淀，注入 skill 输入。"""
         state = {
-            "requirement": "统计每日各网点收派件量，来源 dm_tc_waybillinfo.dwd_pickup_waybill_info_dtl_di",
+            "requirement": "统计每日各网点收派件量，来源 dw_demo.dwd_pickup_waybill_info_dtl_di",
             "metadata": {"requirement_name": "hist_wiring_test"},
             "errors": [],
             "artifacts": [],
         }
         captured = _run_requirement(state, history_ctx="历史勘误参考", domain_ctx="")
 
-        assert captured["tables"] == ["dm_tc_waybillinfo.dwd_pickup_waybill_info_dtl_di"]
+        assert captured["tables"] == ["dw_demo.dwd_pickup_waybill_info_dtl_di"]
         assert captured["input"]["history_context"] == "历史勘误参考"
         assert state["history_context"] == "历史勘误参考"
 
     def test_history_skipped_when_domain_present(self):
         """domain_context 已命中语义库 → 不再检索历史交付物（语义库优先）。"""
         state = {
-            "requirement": "统计每日各网点收派件量，来源 dm_tc_waybillinfo.dwd_pickup_waybill_info_dtl_di",
+            "requirement": "统计每日各网点收派件量，来源 dw_demo.dwd_pickup_waybill_info_dtl_di",
             "metadata": {"requirement_name": "hist_wiring_test"},
             "errors": [],
             "artifacts": [],

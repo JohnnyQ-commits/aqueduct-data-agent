@@ -21,7 +21,7 @@ from src.aqueduct.engine.nodes.requirement import (
 # ---------------------------------------------------------------------------
 
 SCHEMA_TEXT = (
-    "表: dm_tc_waybillinfo.dwd_pickup_waybill_info_dtl_di\n"
+    "表: dw_demo.dwd_pickup_waybill_info_dtl_di\n"
     "注释: 收件明细\n"
     "字段 (6 个):\n"
     "  - waybill_no (varchar) — 运单号\n"
@@ -38,7 +38,7 @@ REQUIREMENT = (
     "散单判定以 hl_scene_type 实际枚举为准。"
 )
 
-TABLE = "dm_tc_waybillinfo.dwd_pickup_waybill_info_dtl_di"
+TABLE = "dw_demo.dwd_pickup_waybill_info_dtl_di"
 
 
 class FakeExecutor:

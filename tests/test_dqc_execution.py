@@ -20,7 +20,7 @@ _RUN8_SHAPE = """\
 select
     dept_code,
     count(*) as cnt
-from dm_tc_waybillinfo.dws_dept_waybill_daily_di
+from dw_demo.dws_dept_waybill_daily_di
 where inc_day = '${bizdate}'
 group by dept_code
 having count(*) > 1
@@ -30,7 +30,7 @@ having count(*) > 1
 -- [唯一性-主键空值] 检查主键字段 dept_code 是否为空
 -- 权重: High
 select count(*) as null_pk_cnt
-from dm_tc_waybillinfo.dws_dept_waybill_daily_di
+from dw_demo.dws_dept_waybill_daily_di
 where inc_day = '${bizdate}'
   and dept_code is null
 ;
