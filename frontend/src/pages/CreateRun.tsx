@@ -61,7 +61,11 @@ export default function CreateRun() {
               fontFamily: "inherit", fontSize: 14 }}
           />
         ) : (
-          <div style={{ minHeight: "46vh", padding: 16 }}>
+          <div
+            className="md-view"
+            style={{ minHeight: "46vh", maxHeight: "none", padding: 16,
+              background: "transparent", border: "none" }}
+          >
             <MarkdownView text={text || "*（空）*"} />
           </div>
         )}
