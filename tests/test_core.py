@@ -1999,9 +1999,7 @@ class TestTaskLogLocation:
         # 捕获解析结果本身（不真写盘）：语义与 helpers.get_output_dir 一致
         from src.aqueduct.engine.nodes.helpers import get_output_dir
 
-        state = {
-            "metadata": {"requirement_name": "test_req", "output_dir": "output/run_x"}
-        }
+        state = {"metadata": {"requirement_name": "test_req", "output_dir": "output/run_x"}}
         resolved = get_output_dir(state)
         assert resolved == tmp_path / "output" / "run_x" or resolved.name == "run_x", (
             f"helpers 语义应为 project_root/output/run_x，实际 {resolved}"
@@ -2038,6 +2036,4 @@ class TestTaskLogLocation:
 
         expected = get_output_dir(state)
         actual = captured["log_path"].parent
-        assert actual == expected, (
-            f"task log 目录 {actual} != helpers.get_output_dir {expected}"
-        )
+        assert actual == expected, f"task log 目录 {actual} != helpers.get_output_dir {expected}"
