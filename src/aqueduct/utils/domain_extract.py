@@ -267,9 +267,7 @@ def extract_relationships_from_sql(sql: str) -> list[dict[str, Any]]:
             seg,
             flags=re.IGNORECASE,
         )[0]
-        for m in re.finditer(
-            r"`?(\w+)`?\s*\.\s*`?(\w+)`?\s*=\s*`?(\w+)`?\s*\.\s*`?(\w+)`?", seg
-        ):
+        for m in re.finditer(r"`?(\w+)`?\s*\.\s*`?(\w+)`?\s*=\s*`?(\w+)`?\s*\.\s*`?(\w+)`?", seg):
             la, lf, ra, rf = m.groups()
             cond = f"{la}.{lf} = {ra}.{rf}"
             # 条件两侧别名必须都在 FROM/JOIN 引用里（on 段内也可能有非关系等式）
@@ -277,7 +275,10 @@ def extract_relationships_from_sql(sql: str) -> list[dict[str, Any]]:
             right_ref = next((t for t, al in refs if al == ra), None)
             if left_ref is None or right_ref is None or left_ref == right_ref:
                 continue
-            a, b = _to_entity_name(left_ref.split(".")[-1]), _to_entity_name(right_ref.split(".")[-1])
+            a, b = (
+                _to_entity_name(left_ref.split(".")[-1]),
+                _to_entity_name(right_ref.split(".")[-1]),
+            )
             if a == b:
                 continue
             key = (a, b, cond)
