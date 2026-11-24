@@ -407,8 +407,9 @@ class TestExtractRelationshipsFromSQL:
 
     def test_report_pipeline_wiring(self):
         """_update_domain_json 接线：SQL 含 JOIN 时 updates 带 relationships。"""
-        from src.aqueduct.engine.nodes.report import _update_domain_json
         import inspect
+
+        from src.aqueduct.engine.nodes.report import _update_domain_json
 
         src = inspect.getsource(_update_domain_json)
         assert "extract_relationships_from_sql" in src
