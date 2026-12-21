@@ -54,6 +54,16 @@ class FakeSession:
         }
 
 
+@pytest.fixture(autouse=True)
+def _fake_llm_key(monkeypatch):
+    """POST /api/run 与 /resume 要求 ANTHROPIC_AUTH_TOKEN 存在（无 key 返回 422）。
+
+    测试默认注入假 token，避免断言依赖开发者 shell / CI 环境变量；
+    专测"缺 key → 422"的用例可在测试体内 monkeypatch.delenv 覆盖。
+    """
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-token")
+
+
 @pytest.fixture
 def fake_session() -> FakeSession:
     return FakeSession()

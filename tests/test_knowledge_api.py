@@ -30,6 +30,9 @@ def kb_client(monkeypatch, tmp_path):
     run_dir.mkdir(parents=True)
     monkeypatch.setattr(st, "knowledge_dir", sample_dir, raising=False)
     monkeypatch.setattr(st, "dynamic_knowledge_dir", run_dir.parent, raising=False)
+    # referenced_by_runs 读 settings.output_dir（默认仓库根 output/）——钉到 tmp，
+    # 避免依赖运行环境是否恰好存在 output/<域ID> 目录（CI 干净环境必失败）。
+    monkeypatch.setattr(st, "output_dir", tmp_path / "output", raising=False)
     client = TestClient(create_app())
     return client, sample_dir, run_dir, tmp_path
 

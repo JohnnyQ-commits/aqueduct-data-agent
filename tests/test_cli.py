@@ -228,9 +228,11 @@ class TestUICommand:
         monkeypatch.setattr(get_settings(), "project_root", tmp_path)
 
         # 找一个必然空闲的临时端口占住（本机 8000 可能已被 CLodop 占用，
-        # 不能假设默认端口状态）。SO_EXCLUSIVEADDRUSE 确保占位对探测可见。
+        # 不能假设默认端口状态）。Windows 用 SO_EXCLUSIVEADDRUSE 确保占位对
+        # 探测可见（该常量仅 Windows 存在，Linux 上监听态端口本身就不可复用）。
         holder = socket.socket()
-        holder.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            holder.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         holder.bind(("127.0.0.1", 0))
         occupied = holder.getsockname()[1]
         holder.listen(1)
@@ -266,17 +268,28 @@ class TestGradioUiPortProbe:
     def test_dev_ui_uses_pick_free_port(self, monkeypatch, tmp_path):
         """--ui 路径调用 _pick_free_port 并把选定端口传给 launch。"""
         import importlib
+        import importlib.util
+        import sys
         import types
+        from types import ModuleType
 
         cli_main = importlib.import_module("src.aqueduct.cli.main")
 
-        # gradio 已安装与否不影响——mock ui.launch 捕获端口
+        # CI 无 gradio：伪造 find_spec + app 模块，避免导入真实 ui.app（依赖 gradio）
         fake_launch = {}
+
+        def _fake_launch(**kw):
+            fake_launch.update(kw)
+
+        fake_app = ModuleType("src.aqueduct.ui.app")
+        fake_app.launch = _fake_launch
+        real_find_spec = importlib.util.find_spec
         monkeypatch.setattr(
-            "src.aqueduct.ui.app.launch",
-            lambda **kw: fake_launch.update(kw),
-            raising=False,
+            importlib.util,
+            "find_spec",
+            lambda name: object() if name == "gradio" else real_find_spec(name),
         )
+        monkeypatch.setitem(sys.modules, "src.aqueduct.ui.app", fake_app)
         monkeypatch.setattr(cli_main, "_pick_free_port", lambda p, max_probe=20: 7861)
 
         args = types.SimpleNamespace(requirement=None, output=None)

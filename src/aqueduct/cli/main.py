@@ -229,8 +229,10 @@ def _pick_free_port(preferred: int, max_probe: int = 20) -> int:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             try:
                 # Windows 默认允许第二个 socket bind 同一端口（不设此选项时
-                # bind 探测假阴性，被占端口被误判空闲）——必须显式独占
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                # bind 探测假阴性，被占端口被误判空闲）——必须显式独占。
+                # 该常量仅 Windows 存在；Linux/macOS 上监听态端口默认不可复用。
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                 sock.bind(("127.0.0.1", candidate))
             except OSError:
                 continue
